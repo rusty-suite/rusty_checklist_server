@@ -2,6 +2,7 @@
 //! droits par dossier, vue détaillée modifiable, vue résumé et travail à plusieurs.
 //!
 //! - [`accounts`] : comptes, groupes, droits par dossier ;
+//! - [`admin`] : administration à distance (API du client et page web, mêmes opérations) ;
 //! - [`backup`] : export / import chiffrés de la configuration des utilisateurs ;
 //! - [`discovery`] : recherche des serveurs du réseau (côté client) ;
 //! - [`store`] : dossiers montés dans une arborescence, chemins vérifiés, modifications sous verrou ;
@@ -15,6 +16,7 @@
 //! vient de `rusty_server` (kit de la suite).
 
 pub mod accounts;
+pub mod admin;
 pub mod backup;
 pub mod copies;
 pub mod discovery;

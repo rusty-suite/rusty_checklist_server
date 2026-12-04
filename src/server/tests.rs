@@ -615,6 +615,8 @@ fn heavy_client_talks_to_a_real_server() {
     let mut acc = Accounts::default();
     acc.set_password("tech", "mot-de-passe-long").unwrap();
     acc.accounts[0].rights.insert("Equipe".into(), Perms::up_to(Right::Collaborate));
+    acc.set_password("chef", "mot-de-passe-long").unwrap();
+    acc.accounts[1].admin = true;
     let mut settings = super::ServerSettings { mounts: vec![Mount { at: String::new(), path: dir.join("listes") }], port: 18447, loopback_only: true, announce: false, ..Default::default() };
     settings.machine_name = "rcl-client-test".into();
     let server = super::Server::start(&settings, &dir, Arc::new(RwLock::new(acc)), Arc::new(|k: &str| k.to_string())).unwrap();
@@ -664,6 +666,14 @@ fn heavy_client_talks_to_a_real_server() {
         assert!(c.import("Equipe", "Nouveau", "# Nouveau
 ").is_err());
         assert!(matches!(c.list("Autre/x.md"), Err(RemoteError::Forbidden | RemoteError::NotFound)));
+        // Administration : refusée à un compte ordinaire, faite par un administrateur.
+        assert!(!c.admin);
+        assert!(matches!(c.admin_view(), Err(RemoteError::Forbidden)));
+        let a = remote::connect(&base, &fp, "chef", "mot-de-passe-long").unwrap();
+        assert!(a.admin);
+        assert!(a.admin_view().unwrap().accounts.iter().any(|x| x.name == "tech"));
+        let r = a.admin(&crate::protocol::AdminOp::SetRights { group: false, subject: "tech".into(), folder: "".into(), rights: vec!["read".into()] }).unwrap();
+        assert!(r.error.is_none() && r.view.unwrap().accounts.iter().any(|x| x.name == "tech" && x.rights.contains_key("")));
     })();
     server.stop();
     let _ = std::fs::remove_dir_all(&dir);
@@ -939,4 +949,79 @@ async fn search_finds_lists_by_words_with_typos_and_respects_rights() {
     let s: crate::protocol::Search = serde_json::from_str(&json).unwrap();
     assert_eq!(s.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["reseau"], "{json}");
     assert_eq!(call(&f.app, Request::get("/api/search?q=x").body(Body::empty()).unwrap()).await.0, StatusCode::UNAUTHORIZED);
+}
+
+/// Requête JSON de l'administration (jeton anti-CSRF en en-tête, comme le client lourd).
+fn admin_json(cookie: &str, csrf: &str, op: &crate::protocol::AdminOp) -> Request<Body> {
+    Request::post("/api/admin").header(header::CONTENT_TYPE, "application/json").header(header::COOKIE, cookie).header("X-CSRF", csrf).body(Body::from(serde_json::to_string(op).unwrap())).unwrap()
+}
+
+#[tokio::test]
+async fn administration_from_the_client_and_the_web_does_the_same() {
+    use crate::protocol::{AdminOp, AdminReply, AdminView, SessionInfo};
+    let f = fixture("admin");
+    f.state.accounts.write().unwrap().accounts.iter_mut().find(|a| a.name == "bob").unwrap().admin = true;
+    let (bob, bob_csrf) = login(&f.app, "bob").await;
+    let (alice, alice_csrf) = login(&f.app, "alice").await;
+
+    // Session : drapeau administrateur ; vue et page réservées aux administrateurs.
+    let (_, _, s) = call(&f.app, get("/api/session", &bob)).await;
+    assert!(serde_json::from_str::<SessionInfo>(&s).unwrap().admin);
+    let (_, _, s) = call(&f.app, get("/api/session", &alice)).await;
+    assert!(!serde_json::from_str::<SessionInfo>(&s).unwrap().admin);
+    assert_eq!(call(&f.app, get("/api/admin", &alice)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&f.app, get("/admin", &alice)).await.0, StatusCode::FORBIDDEN);
+    let op = AdminOp::CreateGroup { name: "x".into() };
+    assert_eq!(call(&f.app, admin_json(&alice, &alice_csrf, &op)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&f.app, admin_json(&bob, "faux", &op)).await.0, StatusCode::FORBIDDEN, "jeton exigé");
+    let (status, _, v) = call(&f.app, get("/api/admin", &bob)).await;
+    assert_eq!(status, StatusCode::OK);
+    let view: AdminView = serde_json::from_str(&v).unwrap();
+    assert!(view.accounts.iter().any(|a| a.name == "alice") && !v.contains("argon2"), "jamais d'empreinte de mot de passe");
+    assert!(view.folders.contains(&"Clients".to_string()));
+
+    // Client : compte, groupe, appartenance, droits sur un dossier.
+    let apply = |op: AdminOp| {
+        let (app, bob, csrf) = (f.app.clone(), bob.clone(), bob_csrf.clone());
+        async move {
+            let (_, _, r) = call(&app, admin_json(&bob, &csrf, &op)).await;
+            serde_json::from_str::<AdminReply>(&r).unwrap()
+        }
+    };
+    assert_eq!(apply(AdminOp::CreateAccount { name: "carla".into(), password: "court".into(), admin: false }).await.error.as_deref(), Some("password"));
+    assert!(apply(AdminOp::CreateAccount { name: "carla".into(), password: "mot-de-passe-long".into(), admin: false }).await.error.is_none());
+    assert_eq!(apply(AdminOp::CreateAccount { name: "CARLA".into(), password: "mot-de-passe-long".into(), admin: false }).await.error.as_deref(), Some("exists"));
+    assert!(apply(AdminOp::CreateGroup { name: "equipe".into() }).await.error.is_none());
+    assert!(apply(AdminOp::SetMember { account: "carla".into(), group: "equipe".into(), member: true }).await.error.is_none());
+    let r = apply(AdminOp::SetRights { group: true, subject: "equipe".into(), folder: "Clients".into(), rights: vec!["read".into(), "use".into()] }).await;
+    let v = r.view.unwrap();
+    assert_eq!(v.groups[0].rights["Clients"], vec!["read".to_string(), "use".to_string()]);
+    assert!(f.state.accounts.read().unwrap().perms("carla", "Clients/visite.md").allows(Right::Use));
+    // La nouvelle personne se connecte, le fichier des comptes est enregistré.
+    login(&f.app, "carla").await;
+    assert!(Accounts::load(&f.data).find("carla").is_some());
+    assert_eq!(apply(AdminOp::SetRights { group: false, subject: "carla".into(), folder: "".into(), rights: vec!["voler".into()] }).await.error.as_deref(), Some("right"));
+
+    // Garde-fous : pas soi-même, toujours un administrateur.
+    assert_eq!(apply(AdminOp::DeleteAccount { name: "bob".into() }).await.error.as_deref(), Some("self"));
+    assert_eq!(apply(AdminOp::SetAdmin { name: "bob".into(), admin: false }).await.error.as_deref(), Some("self"));
+    assert!(apply(AdminOp::RenameGroup { name: "equipe".into(), new_name: "techniciens".into() }).await.error.is_none());
+    assert_eq!(f.state.accounts.read().unwrap().find("carla").unwrap().groups, vec!["techniciens".to_string()]);
+    assert!(apply(AdminOp::Mkdir { parent: "Clients".into(), name: "Nouveau".into() }).await.error.is_none());
+    assert!(f.root.join("Clients/Nouveau").is_dir());
+
+    // Page web : mêmes opérations par formulaires.
+    let (status, _, page) = call(&f.app, get("/admin", &bob)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("carla") && page.contains("techniciens") && page.contains("href=\"/admin\""));
+    let (status, h, _) = call(&f.app, form("/admin", &bob, &format!("csrf={bob_csrf}&op=add_rights&subject=alice&is_group=0&folder=Interne&right_read=on"))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/admin?ok=1");
+    assert!(f.state.accounts.read().unwrap().perms("alice", "Interne/secret.md").allows(Right::Read));
+    let (_, h, _) = call(&f.app, form("/admin", &bob, &format!("csrf={bob_csrf}&op=delete_account&name=bob"))).await;
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/admin?err=self");
+    let (_, h, _) = call(&f.app, form("/admin", &bob, &format!("csrf={bob_csrf}&op=delete_account&name=carla"))).await;
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/admin?ok=1");
+    assert!(f.state.accounts.read().unwrap().find("carla").is_none());
+    assert_eq!(call(&f.app, form("/admin", &alice, &format!("csrf={alice_csrf}&op=create_group&name=y"))).await.0, StatusCode::FORBIDDEN);
 }
