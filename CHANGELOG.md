@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.3.0] - 2026-12-04
+
 ### Corrigé
 - **Connexion refusée en mode service** pour un compte créé (ou un mot de passe changé) dans la fenêtre du serveur : le service ne relisait les comptes qu'à son démarrage. Les comptes sont maintenant relus dès que le fichier change (service et fenêtre, dans les deux sens).
 
