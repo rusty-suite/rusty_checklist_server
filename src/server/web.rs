@@ -120,6 +120,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/home", get(api_home))
         .route("/api/list", get(api_list))
         .route("/api/search", get(api_search))
+        .route("/api/admin", get(api_admin_view).post(api_admin))
+        .route("/admin", get(admin_page).post(admin_form))
         .route("/s", get(search_page))
         .route("/static/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
         .route("/static/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE_CSS) }))
@@ -171,13 +173,14 @@ fn page_full(st: &AppState, title: &str, user: &str, body: &str, csrf: Option<&s
         String::new()
     } else {
         format!(
-            "<nav><a href=\"/\">{home}</a><a href=\"/f/~\">{mine}</a><a href=\"/f\">{folders}</a><a href=\"/summary\">{summary}</a>\
+            "<nav><a href=\"/\">{home}</a><a href=\"/f/~\">{mine}</a><a href=\"/f\">{folders}</a><a href=\"/summary\">{summary}</a>{admin}\
              <form method=\"get\" action=\"/s\" class=\"search\" role=\"search\"><input type=\"search\" name=\"q\" maxlength=\"200\" placeholder=\"{search}\" aria-label=\"{search}\"></form>\
              <form method=\"post\" action=\"/logout\" class=\"logout\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><span>{user}</span><button>{out}</button></form></nav>",
             home = esc(&t("web.home")),
             mine = esc(&t("web.my_lists")),
             folders = esc(&t("web.folders")),
             summary = esc(&t("web.summary")),
+            admin = if super::admin::is_admin(st, user) { format!("<a href=\"/admin\">{}</a>", esc(&t("admin.title"))) } else { String::new() },
             search = esc(&t("web.search_placeholder")),
             csrf = esc(csrf.unwrap_or("")),
             user = esc(user),
@@ -1950,7 +1953,8 @@ struct EventsQuery {
 /// Session en cours : compte et jeton anti-CSRF (le client s'est connecté par `/login`).
 async fn api_session(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
     let Some((who, csrf)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
-    Json(crate::protocol::SessionInfo { user: who, csrf }).into_response()
+    let admin = super::admin::is_admin(&st, &who);
+    Json(crate::protocol::SessionInfo { user: who, csrf, admin }).into_response()
 }
 
 #[derive(Deserialize)]
@@ -2177,4 +2181,279 @@ mod tests {
         assert!(csrf_ok("abc", "abc"));
         assert!(!csrf_ok("abc", "abd") && !csrf_ok("abc", ""));
     }
+}
+
+
+// ─── Administration (comptes administrateurs) ────────────────────────────────
+//
+// Mêmes opérations pour le client (`/api/admin`, JSON) et pour la page web (`/admin`,
+// formulaires) : voir `super::admin`.
+
+async fn api_admin_view(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    if !super::admin::is_admin(&st, &who) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    Json(super::admin::view(&st)).into_response()
+}
+
+async fn api_admin(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Json(op): Json<crate::protocol::AdminOp>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let given = headers.get("x-csrf").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !csrf_ok(&csrf, given) || !super::admin::is_admin(&st, &who) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let reply = match super::admin::apply(&st, &who, op) {
+        Ok(()) => crate::protocol::AdminReply { error: None, view: Some(super::admin::view(&st)) },
+        Err(code) => crate::protocol::AdminReply { error: Some(code.to_string()), view: None },
+    };
+    Json(reply).into_response()
+}
+
+/// Champs des formulaires de la page web (une opération par formulaire). Les droits cochés
+/// arrivent un par un (`right_read=on`…).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct AdminForm {
+    csrf: String,
+    op: String,
+    name: String,
+    password: String,
+    admin: String,
+    new_name: String,
+    account: String,
+    group: String,
+    member: String,
+    subject: String,
+    is_group: String,
+    folder: String,
+    parent: String,
+    right_read: String,
+    right_use: String,
+    right_collaborate: String,
+    right_create: String,
+    right_edit_templates: String,
+    right_manage: String,
+}
+
+impl AdminForm {
+    fn op(self) -> Option<crate::protocol::AdminOp> {
+        use crate::protocol::AdminOp as O;
+        let on = |v: &str| !v.is_empty();
+        Some(match self.op.as_str() {
+            "create_account" => O::CreateAccount { name: self.name, password: self.password, admin: on(&self.admin) },
+            "set_password" => O::SetPassword { name: self.name, password: self.password },
+            "set_admin" => O::SetAdmin { name: self.name, admin: self.admin == "1" },
+            "delete_account" => O::DeleteAccount { name: self.name },
+            "create_group" => O::CreateGroup { name: self.name },
+            "rename_group" => O::RenameGroup { name: self.name, new_name: self.new_name },
+            "delete_group" => O::DeleteGroup { name: self.name },
+            "set_member" => O::SetMember { account: self.account, group: self.group, member: self.member == "1" },
+            "set_rights" | "add_rights" => {
+                let picked: Vec<String> = [
+                    ("read", &self.right_read),
+                    ("use", &self.right_use),
+                    ("collaborate", &self.right_collaborate),
+                    ("create", &self.right_create),
+                    ("edit_templates", &self.right_edit_templates),
+                    ("manage", &self.right_manage),
+                ]
+                .iter()
+                .filter(|(_, v)| on(v))
+                .map(|(k, _)| k.to_string())
+                .collect();
+                O::SetRights { group: self.is_group == "1", subject: self.subject, folder: self.folder, rights: picked }
+            }
+            "mkdir" => O::Mkdir { parent: self.parent, name: self.name },
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct AdminQuery {
+    ok: String,
+    err: String,
+}
+
+async fn admin_form(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<AdminForm>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    if !csrf_ok(&csrf, &f.csrf) || !super::admin::is_admin(&st, &who) {
+        return forbidden(&st);
+    }
+    let add = f.op == "add_rights";
+    let Some(mut op) = f.op() else { return Redirect::to("/admin?err=unknown").into_response() };
+    // « Donner » ajoute aux droits déjà présents sur ce dossier (comme le client).
+    if let (true, crate::protocol::AdminOp::SetRights { group, subject, folder, rights }) = (add, &mut op) {
+        let view = super::admin::view(&st);
+        let current = if *group { view.groups.iter().find(|g| g.name.eq_ignore_ascii_case(subject)).map(|g| g.rights.clone()) } else { view.accounts.iter().find(|a| a.name.eq_ignore_ascii_case(subject)).map(|a| a.rights.clone()) };
+        let folder_n = super::accounts::norm_folder(folder);
+        for r in current.and_then(|c| c.get(&folder_n).cloned()).unwrap_or_default() {
+            if !rights.contains(&r) {
+                rights.push(r);
+            }
+        }
+        if rights.is_empty() {
+            return Redirect::to("/admin").into_response();
+        }
+    }
+    match super::admin::apply(&st, &who, op) {
+        Ok(()) => Redirect::to("/admin?ok=1").into_response(),
+        Err(code) => Redirect::to(&format!("/admin?err={code}")).into_response(),
+    }
+}
+
+async fn admin_page(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<AdminQuery>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    if !super::admin::is_admin(&st, &who) {
+        return forbidden(&st);
+    }
+    let t = &st.t;
+    let view = super::admin::view(&st);
+    let hidden = |op: &str| format!("<input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"op\" value=\"{op}\">", esc(&csrf));
+    let field = |name: &str, value: &str| format!("<input type=\"hidden\" name=\"{name}\" value=\"{}\">", esc(value));
+    let folder_options = |selected: &str| -> String {
+        std::iter::once(String::new()).chain(view.folders.iter().cloned()).map(|f| {
+            let label = if f.is_empty() { t("admin.root") } else { f.clone() };
+            format!("<option value=\"{}\"{}>{}</option>", esc(&f), if f == selected { " selected" } else { "" }, esc(&label))
+        }).collect()
+    };
+    let right_label = |r: &str| t(&format!("right.{r}"));
+    let rules_html = |is_group: bool, subject: &str, rules: &crate::protocol::AdminRules| -> String {
+        let mut out = String::from("<div class=\"rules\">");
+        for (folder, rights) in rules {
+            let place = if folder.is_empty() { t("admin.root") } else { folder.clone() };
+            out.push_str(&format!(
+                "<form method=\"post\" action=\"/admin\" class=\"row\">{h}{s}{g}{f}<strong>{place}</strong> <span class=\"muted\">{rights}</span> <button>{remove}</button></form>",
+                h = hidden("set_rights"),
+                s = field("subject", subject),
+                g = field("is_group", if is_group { "1" } else { "0" }),
+                f = field("folder", folder),
+                place = esc(&place),
+                rights = esc(&rights.iter().map(|r| right_label(r)).collect::<Vec<_>>().join(", ")),
+                remove = esc(&t("admin.remove")),
+            ));
+        }
+        let boxes: String = view.rights.iter().map(|r| format!("<label class=\"pick\" title=\"{help}\"><input type=\"checkbox\" name=\"right_{r}\"> {label}</label>", help = esc(&t(&format!("right.{r}_help"))), label = esc(&right_label(r)))).collect();
+        out.push_str(&format!(
+            "<form method=\"post\" action=\"/admin\" class=\"row\">{h}{s}{g}<span class=\"muted\">{give_on}</span> <select name=\"folder\">{opts}</select> {boxes} <button>{give}</button></form></div>",
+            h = hidden("add_rights"),
+            s = field("subject", subject),
+            g = field("is_group", if is_group { "1" } else { "0" }),
+            give_on = esc(&t("admin.add_rights")),
+            opts = folder_options(""),
+            give = esc(&t("admin.give")),
+        ));
+        out
+    };
+    let delete_form = |op: &str, name: &str| format!(
+        "<form method=\"post\" action=\"/admin\" class=\"row\">{h}{n}<label class=\"pick\"><input type=\"checkbox\" required> {check}</label><button class=\"danger\">{del}</button></form>",
+        h = hidden(op),
+        n = field("name", name),
+        check = esc(&t("admin.confirm_check")),
+        del = esc(&t("admin.delete")),
+    );
+
+    let mut body = format!("<h1>{}</h1><p class=\"muted\">{}</p>", esc(&t("admin.title")), esc(&t("admin.intro")));
+    if !q.err.is_empty() {
+        let code = q.err.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>();
+        let text = if code == "password" { t("admin.err_password").replace("{n}", &view.min_password.to_string()) } else { t(&format!("admin.err_{code}")) };
+        body.push_str(&format!("<p class=\"msg error\">{}</p>", esc(&text)));
+    } else if !q.ok.is_empty() {
+        body.push_str(&format!("<p class=\"msg\">{}</p>", esc(&t("admin.saved"))));
+    }
+
+    // Comptes.
+    body.push_str(&format!("<h2>{}</h2><div class=\"admin-list\">", esc(&t("admin.accounts"))));
+    for a in &view.accounts {
+        let me = a.name.eq_ignore_ascii_case(&who);
+        body.push_str(&format!("<section class=\"card admin\"><div class=\"title\"><strong>{}</strong>{}{}</div>", esc(&a.name), if a.admin { format!(" <span class=\"badge mine\">{}</span>", esc(&t("admin.is_admin"))) } else { String::new() }, if me { format!(" <span class=\"muted\">{}</span>", esc(&t("admin.you"))) } else { String::new() }));
+        body.push_str(&format!(
+            "<form method=\"post\" action=\"/admin\" class=\"row\">{h}{n}{v}<button>{label}</button></form>",
+            h = hidden("set_admin"),
+            n = field("name", &a.name),
+            v = field("admin", if a.admin { "0" } else { "1" }),
+            label = esc(&t(if a.admin { "admin.unmake_admin" } else { "admin.make_admin" })),
+        ));
+        body.push_str(&format!(
+            "<form method=\"post\" action=\"/admin\" class=\"row\">{h}{n}<input type=\"password\" name=\"password\" autocomplete=\"new-password\" minlength=\"{min}\" required placeholder=\"{ph}\"> <button>{label}</button></form>",
+            h = hidden("set_password"),
+            n = field("name", &a.name),
+            min = view.min_password,
+            ph = esc(&t("admin.new_password")),
+            label = esc(&t("admin.change_password")),
+        ));
+        if !view.groups.is_empty() {
+            body.push_str(&format!("<div class=\"row\"><span class=\"muted\">{}</span>", esc(&t("admin.member_of"))));
+            for g in &view.groups {
+                let member = a.groups.iter().any(|n| n.eq_ignore_ascii_case(&g.name));
+                body.push_str(&format!(
+                    "<form method=\"post\" action=\"/admin\" class=\"inline\">{h}{acc}{grp}{m}<button class=\"{cls}\">{label}</button></form>",
+                    h = hidden("set_member"),
+                    acc = field("account", &a.name),
+                    grp = field("group", &g.name),
+                    m = field("member", if member { "0" } else { "1" }),
+                    cls = if member { "primary" } else { "" },
+                    label = esc(&g.name),
+                ));
+            }
+            body.push_str("</div>");
+        }
+        if a.admin {
+            body.push_str(&format!("<p class=\"muted\">{}</p>", esc(&t("admin.admin_all"))));
+        } else {
+            body.push_str(&rules_html(false, &a.name, &a.rights));
+        }
+        if !me {
+            body.push_str(&delete_form("delete_account", &a.name));
+        }
+        body.push_str("</section>");
+    }
+    body.push_str(&format!(
+        "<section class=\"card admin\"><strong>{title}</strong><form method=\"post\" action=\"/admin\" class=\"row\">{h}<input name=\"name\" maxlength=\"64\" required placeholder=\"{name}\"> <input type=\"password\" name=\"password\" autocomplete=\"new-password\" minlength=\"{min}\" required placeholder=\"{pw}\"> <label class=\"pick\"><input type=\"checkbox\" name=\"admin\"> {admin}</label><button class=\"primary\">{create}</button></form></section></div>",
+        title = esc(&t("admin.new_account")),
+        h = hidden("create_account"),
+        name = esc(&t("admin.name")),
+        min = view.min_password,
+        pw = esc(&t("admin.password_hint").replace("{n}", &view.min_password.to_string())),
+        admin = esc(&t("admin.is_admin")),
+        create = esc(&t("admin.create")),
+    ));
+
+    // Groupes.
+    body.push_str(&format!("<h2>{}</h2><div class=\"admin-list\">", esc(&t("admin.groups"))));
+    for g in &view.groups {
+        let members = view.accounts.iter().filter(|a| a.groups.iter().any(|n| n.eq_ignore_ascii_case(&g.name))).count();
+        body.push_str(&format!("<section class=\"card admin\"><div class=\"title\"><strong>{}</strong> <span class=\"muted\">{}</span></div>", esc(&g.name), esc(&t("admin.members").replace("{n}", &members.to_string()))));
+        body.push_str(&format!(
+            "<form method=\"post\" action=\"/admin\" class=\"row\">{h}{n}<input name=\"new_name\" maxlength=\"64\" required placeholder=\"{ph}\"> <button>{label}</button></form>",
+            h = hidden("rename_group"),
+            n = field("name", &g.name),
+            ph = esc(&t("admin.new_name")),
+            label = esc(&t("admin.rename")),
+        ));
+        body.push_str(&rules_html(true, &g.name, &g.rights));
+        body.push_str(&delete_form("delete_group", &g.name));
+        body.push_str("</section>");
+    }
+    body.push_str(&format!(
+        "<section class=\"card admin\"><form method=\"post\" action=\"/admin\" class=\"row\">{h}<input name=\"name\" maxlength=\"64\" required placeholder=\"{ph}\"> <button>{create}</button></form></section></div>",
+        h = hidden("create_group"),
+        ph = esc(&t("admin.new_group")),
+        create = esc(&t("admin.create")),
+    ));
+
+    // Dossiers.
+    body.push_str(&format!(
+        "<h2>{title}</h2><section class=\"card admin\"><p class=\"muted\">{help}</p><form method=\"post\" action=\"/admin\" class=\"row\">{h}<span class=\"muted\">{parent}</span> <select name=\"parent\">{opts}</select> <input name=\"name\" maxlength=\"120\" required placeholder=\"{ph}\"> <button>{create}</button></form></section>",
+        title = esc(&t("admin.folders")),
+        help = esc(&t("admin.folders_help")),
+        h = hidden("mkdir"),
+        parent = esc(&t("admin.parent")),
+        opts = folder_options(""),
+        ph = esc(&t("admin.folder_name")),
+        create = esc(&t("admin.create_folder")),
+    ));
+    Html(page(&st, &t("admin.title"), &who, &body, Some(&csrf))).into_response()
 }

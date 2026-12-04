@@ -181,3 +181,12 @@ label.confirm { display: inline-flex; align-items: center; gap: 6px; margin-righ
 .drop-overlay { position: fixed; inset: 12px; z-index: 90; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px;
   border: 3px dashed var(--accent, #b7410e); border-radius: 16px; background: rgba(15, 20, 28, .85); color: var(--text); font-size: 1.3em; pointer-events: none; }
 .drop-overlay[hidden] { display: none; }
+
+/* Administration (comptes administrateurs) */
+.admin-list { display: grid; gap: 10px; }
+.card.admin { display: grid; gap: 8px; }
+.card.admin .title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.card.admin form.row, .card.admin div.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 0; }
+.card.admin form.inline { display: inline; margin: 0; }
+.card.admin .rules { display: grid; gap: 6px; border-top: 1px solid var(--border); padding-top: 8px; }
+.msg.error { border-color: var(--bad); color: var(--bad); }
