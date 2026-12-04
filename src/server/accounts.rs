@@ -202,6 +202,42 @@ pub struct Accounts {
     pub groups: Vec<Group>,
 }
 
+/// Suit le fichier des comptes : quand un autre processus le change (la fenêtre du serveur
+/// pendant que le service tourne, ou l'inverse), la copie en mémoire est relue. Sans cela,
+/// un compte créé ou un mot de passe changé dans la fenêtre ne permettait pas de se
+/// connecter au service avant son redémarrage.
+pub struct Watcher {
+    path: PathBuf,
+    seen: Option<std::time::SystemTime>,
+}
+
+impl Watcher {
+    pub fn new(data_dir: &Path) -> Self {
+        let path = Accounts::file(data_dir);
+        let seen = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        Self { path, seen }
+    }
+
+    /// Relit le fichier s'il a changé depuis la dernière fois ; `true` si la copie en mémoire
+    /// a été remplacée. Un fichier illisible (en cours d'écriture) est ignoré jusqu'au
+    /// prochain passage.
+    pub fn poll(&mut self, target: &std::sync::RwLock<Accounts>) -> bool {
+        let Ok(modified) = std::fs::metadata(&self.path).and_then(|m| m.modified()) else { return false };
+        if self.seen == Some(modified) {
+            return false;
+        }
+        let Some(fresh) = std::fs::read_to_string(&self.path).ok().and_then(|t| toml::from_str::<Accounts>(&t).ok()) else { return false };
+        self.seen = Some(modified);
+        match target.write() {
+            Ok(mut acc) if *acc != fresh => {
+                *acc = fresh;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Provenance d'un droit effectif.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -248,6 +284,21 @@ impl Accounts {
 
     fn file(data_dir: &Path) -> PathBuf {
         data_dir.join("server").join("accounts.toml")
+    }
+
+    /// Renomme un compte (nom valide et libre ; un simple changement de casse est permis).
+    /// Droits et groupes suivent : ils sont portés par le compte.
+    pub fn rename_account(&mut self, old: &str, new: &str) -> Result<String, String> {
+        let new = new.trim();
+        if !valid_name(new) {
+            return Err("name".into());
+        }
+        if !old.eq_ignore_ascii_case(new) && self.find(new).is_some() {
+            return Err("exists".into());
+        }
+        let a = self.accounts.iter_mut().find(|a| a.name.eq_ignore_ascii_case(old)).ok_or("unknown")?;
+        let before = std::mem::replace(&mut a.name, new.to_string());
+        Ok(before)
     }
 
     pub fn find(&self, name: &str) -> Option<&Account> {
