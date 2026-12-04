@@ -1,0 +1,52 @@
+[package]
+name = "rusty_checklist_server"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Rusty Checklist Server : dossiers de checklists partagés (vue web et client), comptes, groupes, droits, mode service"
+repository = "https://github.com/rusty-suite/rusty_checklist_server"
+authors = ["rusty-suite"]
+
+[[bin]]
+name = "rusty_checklist_server"
+path = "src/main.rs"
+
+[dependencies]
+# Bibliothèque commune avec le client (dépôt rusty_checklist, crates/checklist_core)
+checklist_core = { path = "../rusty_checklist/crates/checklist_core" }
+eframe = { version = "0.31", features = ["default"] }
+egui = "0.31"
+# Charte Rusty Suite : thème, composants, logo, langues, mise à jour (version épinglée)
+rusty_ui = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.13.0" }
+rusty_core = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.13.0" }
+# Mode serveur : socle commun (HTTPS, comptes, sessions, mDNS, sécurité web) et serveur HTTP.
+rusty_server = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.13.0" }
+axum = "0.8"
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+serde_json = "1"
+# Export chiffré de la configuration : clé Argon2id, chiffrement AES-256-GCM.
+argon2 = "0.5"
+ring = "0.17"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+rfd = "0.15"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[build-dependencies]
+winresource = "0.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+ico = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1
+
+[dev-dependencies]
+# Tests de la vue web : requêtes envoyées directement au routeur.
+tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,235 @@
+//! Mode serveur : les listes d'un dossier partagées par une vue web (HTTPS), avec comptes,
+//! droits par dossier, vue détaillée modifiable, vue résumé et travail à plusieurs.
+//!
+//! - [`accounts`] : comptes, groupes, droits par dossier ;
+//! - [`backup`] : export / import chiffrés de la configuration des utilisateurs ;
+//! - [`discovery`] : recherche des serveurs du réseau (côté client) ;
+//! - [`store`] : dossiers montés dans une arborescence, chemins vérifiés, modifications sous verrou ;
+//! - [`shares`] : listes partagées (les autres fichiers sont des modèles) ;
+//! - [`history`] : qui a changé quoi, et quand, dans les listes partagées ;
+//! - [`reconcile`] : fichiers déplacés sur le disque, chemins mis à jour seuls ;
+//! - [`web`] : routes, pages et événements en direct ;
+//! - [`Server`] : démarrage dans un fil séparé (environnement tokio), arrêt, adresses.
+//!
+//! Le socle commun (HTTPS auto-signé, mots de passe, sessions, mDNS, en-têtes de sécurité)
+//! vient de `rusty_server` (kit de la suite).
+
+pub mod accounts;
+pub mod backup;
+pub mod copies;
+pub mod discovery;
+pub mod history;
+pub mod offboard;
+pub mod reconcile;
+pub mod shares;
+pub mod store;
+pub mod web;
+
+use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+/// Type DNS-SD annoncé : le client lourd cherche ce service pour trouver les serveurs.
+pub const SERVICE_TYPE: &str = "_rusty-checklist._tcp.local.";
+
+/// Réglages du serveur (gardés dans les réglages du programme).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ServerSettings {
+    /// Ancien réglage (versions 0.3 et 0.4) : un seul dossier, repris comme montage à la racine.
+    #[serde(default, skip_serializing_if = "path_is_empty")]
+    pub root: PathBuf,
+    /// Dossiers partagés (ou lecteurs entiers) et leur place dans l'arborescence.
+    #[serde(default)]
+    pub mounts: Vec<store::Mount>,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    /// Nom sur le réseau local (`<nom>.local`).
+    #[serde(default = "default_machine")]
+    pub machine_name: String,
+    /// Noms de domaine supplémentaires (interne ou public), couverts par le certificat.
+    #[serde(default)]
+    pub extra_names: Vec<String>,
+    /// Annonce sur le réseau local (découverte par les clients).
+    #[serde(default = "yes")]
+    pub announce: bool,
+    /// Démarrer le serveur à l'ouverture du programme (fenêtre principale seulement).
+    #[serde(default)]
+    pub auto_start: bool,
+    /// N'écouter que sur ce poste (127.0.0.1) : tests, sans fenêtre du pare-feu.
+    #[serde(skip)]
+    pub loopback_only: bool,
+}
+
+fn default_port() -> u16 {
+    8445
+}
+
+fn default_machine() -> String {
+    rusty_server::net::default_machine_name("rusty-checklist")
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn path_is_empty(p: &PathBuf) -> bool {
+    p.as_os_str().is_empty()
+}
+
+impl ServerSettings {
+    /// Reprend l'ancien dossier unique comme montage à la racine (une fois).
+    pub fn migrate(&mut self) -> bool {
+        if self.mounts.is_empty() && !path_is_empty(&self.root) {
+            self.mounts.push(store::Mount { at: String::new(), path: std::mem::take(&mut self.root) });
+            return true;
+        }
+        false
+    }
+
+    /// Montages utilisables : place sûre et dossier existant.
+    pub fn valid_mounts(&self) -> Vec<store::Mount> {
+        self.mounts.iter().filter(|m| store::mount_point(&m.at).is_some() && m.path.is_dir()).cloned().collect()
+    }
+}
+
+impl Default for ServerSettings {
+    fn default() -> Self {
+        Self { root: PathBuf::new(), mounts: Vec::new(), port: default_port(), machine_name: default_machine(), extra_names: Vec::new(), announce: true, auto_start: false, loopback_only: false }
+    }
+}
+
+/// Serveur en marche : adresses et empreinte du certificat à montrer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Running {
+    pub urls: Vec<String>,
+    pub fingerprint: String,
+}
+
+pub struct Server {
+    handle: axum_server::Handle,
+    thread: Option<std::thread::JoinHandle<()>>,
+    announcer: Option<rusty_server::mdns::Announcer>,
+    pub info: Running,
+    /// État du serveur en marche (partages en mémoire, changés par la page Comptes).
+    state: Arc<web::AppState>,
+}
+
+impl Server {
+    /// Démarre le serveur ; `texts` traduit la vue web (langue de l'interface).
+    pub fn start(settings: &ServerSettings, data_dir: &Path, accounts: Arc<RwLock<accounts::Accounts>>, texts: web::Texts) -> Result<Self, String> {
+        let mut settings = settings.clone();
+        settings.migrate();
+        let mounts = settings.valid_mounts();
+        if mounts.is_empty() {
+            return Err("root".into());
+        }
+        if let Some(bad) = settings.extra_names.iter().find(|n| !rusty_server::net::valid_host_name(n)) {
+            return Err(format!("name:{bad}"));
+        }
+        let ips = rusty_server::net::local_ips();
+        let tls = rusty_server::tls::load_or_create(data_dir, "Rusty Checklist", &settings.machine_name, &settings.extra_names, &ips)?;
+        // rustls a besoin d'un fournisseur de chiffrement choisi une fois par processus.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let state = Arc::new(web::AppState {
+            accounts,
+            store: Arc::new(store::Store::with_mounts(&mounts)),
+            shares: RwLock::new(load_shares(data_dir, &mounts)),
+            history: history::History::new(data_dir),
+            data_dir: data_dir.to_path_buf(),
+            personal_root: data_dir.join("server").join("personal"),
+            personal: Default::default(),
+            copies_lock: Default::default(),
+            sessions: Default::default(),
+            changes: tokio::sync::broadcast::channel(256).0,
+            https: true,
+            recent: Default::default(),
+            t: texts,
+        });
+        let app = web::router(state.clone());
+        let watcher = state.clone();
+        let keep = state.clone();
+        let handle = axum_server::Handle::new();
+        let ip = if settings.loopback_only { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+        let addr = SocketAddr::new(IpAddr::V4(ip), settings.port);
+        let (cert, key) = (tls.cert_pem.clone().into_bytes(), tls.key_pem.clone().into_bytes());
+        let h = handle.clone();
+        let thread = std::thread::Builder::new()
+            .name("rcl-server".into())
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+                    Ok(rt) => rt,
+                    Err(e) => return log::error!("Serveur : environnement tokio : {e}"),
+                };
+                rt.block_on(async move {
+                    // Fichiers déplacés hors du programme : chemins mis à jour au démarrage puis chaque minute.
+                    tokio::spawn(async move {
+                        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+                        loop {
+                            tick.tick().await;
+                            let st = watcher.clone();
+                            let _ = tokio::task::spawn_blocking(move || reconcile::run(&st)).await;
+                        }
+                    });
+                    let config = match axum_server::tls_rustls::RustlsConfig::from_pem(cert, key).await {
+                        Ok(c) => c,
+                        Err(e) => return log::error!("Serveur : certificat : {e}"),
+                    };
+                    if let Err(e) = axum_server::bind_rustls(addr, config).handle(h).serve(app.into_make_service_with_connect_info::<SocketAddr>()).await {
+                        log::error!("Serveur arrêté : {e}");
+                    }
+                });
+            })
+            .map_err(|e| e.to_string())?;
+        let port = settings.port;
+        let mut urls = vec![format!("https://{}.local:{port}/", settings.machine_name)];
+        urls.extend(settings.extra_names.iter().map(|n| format!("https://{n}:{port}/")));
+        urls.extend(ips.iter().map(|ip| format!("https://{ip}:{port}/")));
+        let announcer = if settings.announce {
+            let services = [
+                rusty_server::mdns::Service { service_type: SERVICE_TYPE, properties: vec![("fingerprint", tls.fingerprint.clone()), ("path", "/".into())] },
+                rusty_server::mdns::Service { service_type: "_https._tcp.local.", properties: vec![("path", "/".into())] },
+            ];
+            // Le nom d'instance doit être unique sur le réseau : on y met le nom de la machine.
+            let instance = format!("Rusty Checklist ({})", settings.machine_name);
+            rusty_server::mdns::Announcer::start(&instance, &settings.machine_name, &ips, port, &services).map_err(|e| log::warn!("Annonce mDNS impossible : {e}")).ok()
+        } else {
+            None
+        };
+        log::info!("Serveur démarré sur le port {port}");
+        Ok(Self { handle, thread: Some(thread), announcer, info: Running { urls, fingerprint: tls.fingerprint }, state: keep })
+    }
+
+    /// Partages du serveur en marche (à changer ici plutôt que sur le disque).
+    pub fn shares(&self) -> &RwLock<shares::Shares> {
+        &self.state.shares
+    }
+
+    pub fn stop(mut self) {
+        if let Some(a) = self.announcer.take() {
+            a.stop();
+        }
+        self.handle.graceful_shutdown(Some(std::time::Duration::from_secs(2)));
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        log::info!("Serveur arrêté");
+    }
+}
+
+/// Listes partagées, sans celles dont le fichier a disparu (supprimées hors du programme).
+fn load_shares(data_dir: &Path, mounts: &[store::Mount]) -> shares::Shares {
+    let mut s = shares::Shares::load(data_dir);
+    let tree = store::Store::with_mounts(mounts);
+    let gone = s.retain_existing(|p| tree.resolve(p).is_some_and(|f| f.is_file()));
+    if gone > 0 {
+        log::info!("{gone} liste(s) partagée(s) supprimée(s) oubliée(s)");
+        if let Err(e) = s.save(data_dir) {
+            log::warn!("Partages non enregistrés : {e}");
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests;

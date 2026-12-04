@@ -1,0 +1,642 @@
+// Éditeur : boutons d'insertion au curseur ; import : le fichier choisi est lu ici et envoyé
+// comme texte (le serveur le vérifie), le nom est proposé d'après le fichier.
+(function () {
+  "use strict";
+  var area = document.querySelector(".md-text");
+  document.querySelectorAll(".md-insert").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      if (!area) return;
+      var text = btn.getAttribute("data-text") || "";
+      var lineStart = btn.getAttribute("data-line") === "true";
+      var back = Number(btn.getAttribute("data-back") || 0);
+      var pos = area.selectionStart || 0;
+      var before = area.value.slice(0, pos);
+      var piece = lineStart && before.length > 0 && !before.endsWith("\n") ? "\n" + text : text;
+      area.value = before + piece + area.value.slice(area.selectionEnd || pos);
+      var cursor = pos + piece.length - back;
+      area.focus();
+      area.setSelectionRange(cursor, cursor);
+      area.dispatchEvent(new Event("input"));
+    });
+  });
+  document.querySelectorAll(".import-form").forEach(function (form) {
+    var file = form.querySelector(".import-file");
+    var text = form.querySelector("textarea[name=text]");
+    var name = form.querySelector("input[name=name]");
+    if (!file || !text) return;
+    file.addEventListener("change", function () {
+      var f = file.files && file.files[0];
+      if (!f) return;
+      if (name && !name.value) name.value = f.name.replace(/\.(md|markdown|txt)$/i, "");
+      var reader = new FileReader();
+      reader.onload = function () { text.value = String(reader.result || ""); };
+      reader.readAsText(f);
+    });
+  });
+})();
+
+// Liste des personnes à inviter : la recherche masque les rangées qui ne correspondent pas.
+(function () {
+  "use strict";
+  document.querySelectorAll(".picker").forEach(function (picker) {
+    var filter = picker.querySelector(".picker-filter");
+    if (!filter) return;
+    filter.addEventListener("input", function () {
+      var q = filter.value.trim().toLowerCase();
+      picker.querySelectorAll(".picker-list li").forEach(function (li) {
+        li.hidden = q !== "" && (li.getAttribute("data-name") || "").indexOf(q) < 0;
+      });
+    });
+    // Entrée dans la recherche : ne pas envoyer le formulaire par erreur.
+    filter.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") e.preventDefault();
+    });
+  });
+})();
+
+// Éditeur de modèle : le Markdown est coloré dans un calque <pre> derrière la zone de texte
+// (même défilement, même police). Rien n'est inséré comme HTML : des nœuds texte seulement.
+(function () {
+  "use strict";
+  var area = document.querySelector(".md-text");
+  var layer = document.querySelector(".md-layer");
+  if (!area || !layer) return;
+  var BOX = { " ": "todo", "x": "done", "X": "done", "En cours": "progress", "Validé": "done", "Annulé": "cancel", "~": "progress", "-": "cancel", "OK": "ok", "Pas OK": "nok", "KO": "nok" };
+  function span(cls, text) {
+    var s = document.createElement("span");
+    s.className = cls;
+    s.textContent = text;
+    return s;
+  }
+  function line(text, inCode) {
+    var frag = document.createDocumentFragment();
+    if (inCode || /^\s*(```|~~~)/.test(text)) { frag.appendChild(span("md-code", text)); return frag; }
+    var noprint = "";
+    var m = text.match(/^(.*?)(\s*<!-- noprint -->\s*)$/);
+    if (m) { text = m[1]; noprint = m[2]; }
+    var h = text.match(/^(\s*#{1,6}\s)(.*)$/);
+    var b = text.match(/^(\s*[-*+]\s)(\[[^\]]*\]|\([^)]*\))?(.*)$/);
+    if (/^\s*(---|\*\*\*)\s*$/.test(text)) {
+      frag.appendChild(span("md-rule", text));
+    } else if (/^\s*\|/.test(text)) {
+      frag.appendChild(span("md-table", text));
+    } else if (h) {
+      frag.appendChild(span("md-mark", h[1]));
+      frag.appendChild(span("md-heading", h[2]));
+    } else if (b) {
+      frag.appendChild(span("md-bullet", b[1]));
+      var rest = b[3];
+      if (b[2]) {
+        var inner = b[2].slice(1, -1);
+        frag.appendChild(span("md-box s-" + (BOX[inner] || "todo"), b[2]));
+      }
+      var n = rest.match(/^(.*?)(\{[^}]*\})\s*$/);
+      if (n) {
+        frag.appendChild(span("md-label", n[1]));
+        frag.appendChild(span("md-note", n[2]));
+      } else {
+        frag.appendChild(span("md-label", rest));
+      }
+    } else {
+      frag.appendChild(document.createTextNode(text));
+    }
+    if (noprint) frag.appendChild(span("md-noprint", noprint));
+    return frag;
+  }
+  function paint() {
+    while (layer.firstChild) layer.removeChild(layer.firstChild);
+    var inCode = false;
+    area.value.split("\n").forEach(function (t, i) {
+      if (i > 0) layer.appendChild(document.createTextNode("\n"));
+      var fence = /^\s*(```|~~~)/.test(t);
+      layer.appendChild(line(t, inCode && !fence));
+      if (fence) inCode = !inCode;
+    });
+    // Une ligne finale vide garde la même hauteur que la zone de texte.
+    layer.appendChild(document.createTextNode("\n"));
+    sync();
+  }
+  function sync() {
+    layer.scrollTop = area.scrollTop;
+    layer.scrollLeft = area.scrollLeft;
+  }
+  area.addEventListener("input", paint);
+  area.addEventListener("scroll", sync);
+  paint();
+})();
+
+// Rusty Checklist : script de la vue web (le seul script des pages, CSP stricte).
+// Le texte n'est jamais inséré comme HTML (textContent / value uniquement).
+//
+// La page n'écrit rien elle-même : elle envoie des **instructions** au serveur (« ligne 4 :
+// Validé, je voyais À faire ») ; c'est le serveur qui les applique, sous verrou, dans l'ordre.
+//
+// - File d'attente gardée dans le navigateur (localStorage) : sans connexion, les
+//   modifications restent sur ce poste (« N en attente ») et partent dans l'ordre au retour
+//   de la connexion, même après avoir fermé la page.
+// - Conflit : chaque instruction porte la valeur vue avant la modification ; si quelqu'un a
+//   changé la ligne entre-temps, le serveur refuse — **le premier arrivé gagne** — et la page
+//   montre qui et quelle valeur.
+// - État affiché : « Enregistrement… », « Enregistré · heure », « Non enregistré » + raison.
+// - Modèle : la première modification crée la copie personnelle (réponse « moved »).
+(function () {
+  "use strict";
+  var head = document.querySelector(".listhead");
+  if (!head) return;
+  var path = head.getAttribute("data-path");
+  var canFill = head.getAttribute("data-fill") === "true";
+  var csrfMeta = document.querySelector('meta[name="csrf"]');
+  var csrf = csrfMeta ? csrfMeta.getAttribute("content") : "";
+  var ORDER = { task: ["todo", "progress", "done", "cancel"], choice: ["todo", "ok", "nok"] };
+  // Raisons passagères : l'instruction reste en file et repart plus tard.
+  var KEEP = { offline: true, locked: true, error: true, session: true };
+  var statusEl = document.getElementById("status");
+  var saveEl = document.getElementById("save-state");
+  var historyList = document.querySelector("#history ol");
+  var events = null;
+  var lostTimer = null;
+  var retryTimer = null;
+  var retryDelay = 2000;
+  var busy = false;
+  var noteTimers = {};
+  // Dernière valeur connue du serveur, et dernière valeur demandée ici, par ligne.
+  var known = {};
+  var local = {};
+  var pending = [];
+
+  function msg(kind) {
+    return head.getAttribute("data-msg-" + kind) || "";
+  }
+
+  // ── File d'attente persistante ───────────────────────────────────────────────
+  function storeKey() {
+    return "rcl-pending:" + path;
+  }
+  function save() {
+    try {
+      if (pending.length) localStorage.setItem(storeKey(), JSON.stringify(pending));
+      else localStorage.removeItem(storeKey());
+    } catch (e) { /* stockage indisponible : la file reste en mémoire */ }
+  }
+  function load() {
+    try {
+      var raw = localStorage.getItem(storeKey());
+      pending = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(pending)) pending = [];
+    } catch (e) { pending = []; }
+  }
+
+  // ── Affichage de l'état ──────────────────────────────────────────────────────
+  function showStatus(kind, text) {
+    if (!statusEl) return;
+    statusEl.textContent = text || msg(kind);
+    statusEl.className = "status " + kind;
+    statusEl.hidden = false;
+  }
+  function clearStatus() {
+    clearTimeout(lostTimer);
+    lostTimer = null;
+    if (statusEl) statusEl.hidden = true;
+  }
+  function connectionLost() {
+    if (lostTimer) return;
+    lostTimer = setTimeout(function () { showStatus("offline"); }, 4000);
+  }
+  function saveState(kind) {
+    if (!saveEl) return;
+    var text = msg(kind);
+    if (kind === "saved") {
+      var d = new Date();
+      text += " · " + ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2) + ":" + ("0" + d.getSeconds()).slice(-2);
+    }
+    if (kind === "pending") text = text.replace("{n}", String(pending.length));
+    saveEl.textContent = text;
+    saveEl.className = "save-state " + kind;
+  }
+
+  // ── Lignes de la page ────────────────────────────────────────────────────────
+  function row(line) {
+    return document.querySelector('.item[data-line="' + Number(line) + '"]');
+  }
+  function shown(line) {
+    var el = row(line);
+    if (!el) return null;
+    var note = el.querySelector(".note");
+    return { state: el.getAttribute("data-state"), note: note ? note.value : "" };
+  }
+  function paint(line, state, note) {
+    var el = row(line);
+    if (!el) return;
+    if (state) {
+      el.setAttribute("data-state", state);
+      var box = el.querySelector(".box");
+      if (box) box.setAttribute("data-state", state);
+    }
+    var input = el.querySelector(".note");
+    if (input && note !== undefined && document.activeElement !== input) input.value = note;
+  }
+  // Valeur du serveur reçue (réponse, autre personne, conflit).
+  function apply(change) {
+    known[change.line] = { state: change.state, note: change.note };
+    // Une instruction de cette ligne encore en file garde l'affichage de ce qu'on a demandé.
+    if (!pending.some(function (op) { return op.line === change.line; })) {
+      delete local[change.line];
+      paint(change.line, change.state, change.note);
+    }
+  }
+  // Ce que la personne voit pour la ligne (sa dernière demande, sinon le serveur).
+  function base(line) {
+    return local[line] || known[line] || shown(line) || { state: "todo", note: "" };
+  }
+
+  // ── Envoi des instructions, une à la fois, dans l'ordre ─────────────────────
+  function enqueue(op) {
+    pending.push(op);
+    save();
+    saveState("saving");
+    pump();
+  }
+
+  function post(op) {
+    var body = { path: path, line: op.line };
+    if (op.state) { body.state = op.state; body.expect_state = op.expect_state; }
+    if (op.note !== undefined) { body.note = op.note; body.expect_note = op.expect_note; }
+    return fetch("/api/edit", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF": csrf },
+      body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (r.ok) return j;
+        var reason = j && j.error ? j.error : (r.status === 401 ? "session" : r.status === 403 ? "refused" : "error");
+        throw { reason: reason, body: j };
+      });
+    }, function () {
+      throw { reason: "offline" };
+    });
+  }
+
+  function pump() {
+    if (busy || !pending.length) return;
+    busy = true;
+    var op = pending[0];
+    post(op).then(function (change) {
+      pending.shift();
+      save();
+      retryDelay = 2000;
+      if (change.moved) moveTo(change.moved, change.moved_name);
+      apply(change);
+      addHistory(change);
+      clearStatus();
+      saveState(pending.length ? "pending" : "saved");
+      busy = false;
+      pump();
+    }).catch(function (e) {
+      busy = false;
+      var reason = (e && e.reason) || "error";
+      if (reason === "conflict") {
+        // Le premier arrivé gagne : sa valeur remplace la nôtre, on passe à la suite.
+        pending.shift();
+        save();
+        var b = e.body || {};
+        delete local[op.line];
+        // Les instructions suivantes de cette ligne partaient de notre valeur : abandonnées.
+        pending = pending.filter(function (o) { return o.line !== op.line; });
+        save();
+        apply({ line: op.line, state: b.state, note: b.note });
+        paint(op.line, b.state, b.note);
+        showStatus("conflict", b.by ? msg("conflict-by").replace("{by}", b.by) : msg("conflict"));
+        saveState(pending.length ? "pending" : "unsaved");
+        pump();
+        return;
+      }
+      if (KEEP[reason]) {
+        // Gardée sur ce poste : nouvel essai plus tard (et dès le retour de la connexion).
+        showStatus(reason);
+        saveState("pending");
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(pump, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 30000);
+        return;
+      }
+      // Refus définitif (droit, liste supprimée ou changée, écriture refusée, disque plein).
+      pending.shift();
+      save();
+      delete local[op.line];
+      var k = known[op.line];
+      if (k) paint(op.line, k.state, k.note);
+      showStatus(reason);
+      saveState("unsaved");
+      pump();
+    });
+  }
+
+  // Adresse d'une liste (chaque segment encodé, « ~ » gardé).
+  function listUrl(p) {
+    return "/l/" + p.split("/").map(function (s) { return s === "~" ? s : encodeURIComponent(s); }).join("/");
+  }
+
+  // La copie personnelle vient d'être créée : la page la suit (adresse, bandeau, file, direct)
+  // et propose de nommer cette nouvelle checklist de travail.
+  function moveTo(copy, name) {
+    try { localStorage.removeItem(storeKey()); } catch (e) { /* rien */ }
+    path = copy;
+    save();
+    head.setAttribute("data-path", copy);
+    head.setAttribute("data-copy", "false");
+    if (window.history && history.replaceState) history.replaceState(null, "", listUrl(copy));
+    var explain = head.querySelector(".explain");
+    if (explain) explain.textContent = head.getAttribute("data-copied");
+    var badge = head.querySelector(".badge");
+    if (badge) {
+      badge.className = "badge mine";
+      badge.textContent = head.getAttribute("data-badge");
+    }
+    ["/api/use", "/api/share"].forEach(function (a) {
+      var f = head.querySelector('form[action="' + a + '"]');
+      if (f) f.remove();
+    });
+    askName(copy, name || "");
+    listen();
+  }
+
+  // Nommer la checklist de travail tout juste créée (le nom proposé : modèle + date).
+  function askName(copy, name) {
+    var form = document.getElementById("rename-new");
+    if (!form) return;
+    var input = form.querySelector('input[name="name"]');
+    input.value = name;
+    form.hidden = false;
+    input.focus();
+    input.select();
+    var keep = form.querySelector("[data-keep]");
+    if (keep) keep.addEventListener("click", function () { form.hidden = true; });
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var wanted = input.value.trim();
+      if (!wanted) return;
+      var body = new URLSearchParams();
+      body.set("csrf", csrf);
+      body.set("path", copy);
+      body.set("name", wanted);
+      fetch("/api/rename", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body.toString() })
+        .then(function (r) {
+          if (!r.ok) throw new Error(String(r.status));
+          form.hidden = true;
+          var line = head.querySelector(".list-name strong");
+          if (!line) {
+            var p = document.createElement("p");
+            p.className = "list-name";
+            line = document.createElement("strong");
+            p.appendChild(line);
+            head.insertBefore(p, head.firstChild);
+          }
+          line.textContent = wanted;
+          document.title = wanted;
+        })
+        .catch(function () { saveState("unsaved"); });
+    });
+  }
+
+  // ── Historique en direct (listes partagées) ─────────────────────────────────
+  var names = {};
+  (head.getAttribute("data-state-names") || "").split("|").forEach(function (pair) {
+    var i = pair.indexOf("=");
+    if (i > 0) names[pair.slice(0, i)] = pair.slice(i + 1);
+  });
+  var lastSeen = {};
+  function addHistory(change) {
+    if (!historyList || !change.by) return;
+    var before = lastSeen[change.line];
+    lastSeen[change.line] = { state: change.state, note: change.note };
+    if (before && before.state === change.state && before.note === change.note) return;
+    var empty = historyList.querySelector(".empty");
+    if (empty) empty.remove();
+    var li = document.createElement("li");
+    var t = document.createElement("time");
+    var d = new Date((change.at || 0) * 1000);
+    t.textContent = d.toISOString().slice(0, 16).replace("T", " ") + " UTC";
+    var who = document.createElement("strong");
+    who.textContent = change.by;
+    var label = document.createElement("span");
+    label.className = "label";
+    label.textContent = change.label || "";
+    var what = names[change.state] || change.state;
+    if (change.note) what += " · " + (head.getAttribute("data-note-word") || "") + " « " + change.note + " »";
+    li.appendChild(t);
+    li.appendChild(document.createTextNode(" "));
+    li.appendChild(who);
+    li.appendChild(document.createTextNode(" · "));
+    li.appendChild(label);
+    li.appendChild(document.createTextNode(" · → " + what));
+    historyList.insertBefore(li, historyList.firstChild);
+  }
+
+  // ── Saisie ───────────────────────────────────────────────────────────────────
+  function noteOp(line, input) {
+    var b = base(line);
+    if (b.note === input.value) return;
+    local[line] = { state: b.state, note: input.value };
+    enqueue({ line: Number(line), note: input.value, expect_note: b.note });
+  }
+
+  if (canFill) {
+    document.querySelectorAll(".item").forEach(function (el) {
+      var line = Number(el.getAttribute("data-line"));
+      var s = shown(line);
+      if (s) known[line] = s;
+    });
+    document.querySelectorAll(".item .box").forEach(function (box) {
+      box.addEventListener("click", function () {
+        var el = box.closest(".item");
+        var line = Number(el.getAttribute("data-line"));
+        var kind = el.classList.contains("choice") ? "choice" : "task";
+        var order = ORDER[kind];
+        var b = base(line);
+        var next = order[(order.indexOf(b.state) + 1) % order.length];
+        local[line] = { state: next, note: b.note };
+        paint(line, next);
+        enqueue({ line: line, state: next, expect_state: b.state });
+      });
+    });
+    document.querySelectorAll(".item .note").forEach(function (input) {
+      var line = input.closest(".item").getAttribute("data-line");
+      input.addEventListener("input", function () {
+        clearTimeout(noteTimers[line]);
+        saveState("saving");
+        noteTimers[line] = setTimeout(function () {
+          delete noteTimers[line];
+          noteOp(line, input);
+        }, 600);
+      });
+      // Quitter le champ envoie la note sans attendre.
+      input.addEventListener("blur", function () {
+        if (noteTimers[line]) {
+          clearTimeout(noteTimers[line]);
+          delete noteTimers[line];
+          noteOp(line, input);
+        }
+      });
+    });
+    // Quitter la page : les notes en cours de frappe rejoignent la file (gardée sur ce poste).
+    window.addEventListener("pagehide", function () {
+      Object.keys(noteTimers).forEach(function (line) {
+        clearTimeout(noteTimers[line]);
+        var item = row(line);
+        var input = item && item.querySelector(".note");
+        if (input) noteOp(line, input);
+      });
+      noteTimers = {};
+      save();
+    });
+    // Retour de la connexion : la file repart tout de suite.
+    window.addEventListener("online", function () {
+      retryDelay = 2000;
+      pump();
+    });
+    // Modifications laissées sur ce poste lors d'une visite précédente : synchronisées.
+    load();
+    if (pending.length) {
+      pending.forEach(function (op) {
+        local[op.line] = { state: op.state || base(op.line).state, note: op.note !== undefined ? op.note : base(op.line).note };
+        paint(op.line, op.state, op.note);
+      });
+      saveState("pending");
+      showStatus("synced", msg("synced").replace("{n}", String(pending.length)));
+      pump();
+    }
+  }
+
+  // ── Modifications des autres personnes, en direct ───────────────────────────
+  function listen() {
+    if (!window.EventSource) return;
+    if (events) events.close();
+    events = new EventSource("/api/events?path=" + encodeURIComponent(path));
+    events.onmessage = function (e) {
+      try {
+        var change = JSON.parse(e.data);
+        apply(change);
+        addHistory(change);
+      } catch (err) { /* message ignoré */ }
+    };
+    events.onerror = connectionLost;
+    events.onopen = function () {
+      clearStatus();
+      if (pending.length) {
+        retryDelay = 2000;
+        pump();
+      }
+    };
+  }
+  listen();
+})();
+
+// Menu du clic droit sur les cartes de listes (actions selon les droits, préparées par le
+// serveur) ; ouverture d'une confirmation par l'adresse (#rename, #leave, #remove).
+(function () {
+  "use strict";
+  function closeMenus() {
+    document.querySelectorAll(".ctx-menu").forEach(function (m) { m.hidden = true; });
+  }
+  document.addEventListener("contextmenu", function (ev) {
+    var card = ev.target.closest ? ev.target.closest("a.card.entry") : null;
+    var menu = card ? card.nextElementSibling : null;
+    if (!menu || !menu.classList.contains("ctx-menu")) { closeMenus(); return; }
+    ev.preventDefault();
+    closeMenus();
+    menu.hidden = false;
+    var x = Math.min(ev.clientX, window.innerWidth - menu.offsetWidth - 8);
+    var y = Math.min(ev.clientY, window.innerHeight - menu.offsetHeight - 8);
+    menu.style.left = Math.max(8, x) + "px";
+    menu.style.top = Math.max(8, y) + "px";
+    var first = menu.querySelector("a");
+    if (first) first.focus();
+  });
+  document.addEventListener("click", function (ev) {
+    if (!ev.target.closest || !ev.target.closest(".ctx-menu")) closeMenus();
+  });
+  document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") closeMenus(); });
+  window.addEventListener("scroll", closeMenus, { passive: true });
+
+  var id = location.hash ? location.hash.slice(1) : "";
+  if (["rename", "leave", "remove"].indexOf(id) >= 0) {
+    var box = document.getElementById(id);
+    if (box && box.tagName === "DETAILS") {
+      box.open = true;
+      box.scrollIntoView({ block: "center" });
+      var input = box.querySelector("input:not([type=hidden])");
+      if (input) input.focus();
+    }
+  }
+})();
+
+// Glisser-déposer des fichiers Markdown sur une page de dossier (droit de créer) : chacun
+// est importé comme modèle (ou liste de son espace) par le même chemin que « Importer ».
+(function () {
+  "use strict";
+  var form = document.querySelector(".import-form");
+  if (!form) return;
+  var MAX = 200000;
+  var overlay = document.createElement("div");
+  overlay.className = "drop-overlay";
+  overlay.hidden = true;
+  overlay.textContent = form.getAttribute("data-drop") || "";
+  document.body.appendChild(overlay);
+  function hasFiles(ev) {
+    return ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types || [], "Files") >= 0;
+  }
+  var depth = 0;
+  document.addEventListener("dragenter", function (ev) { if (hasFiles(ev)) { depth++; overlay.hidden = false; } });
+  document.addEventListener("dragleave", function () { depth = Math.max(0, depth - 1); if (!depth) overlay.hidden = true; });
+  document.addEventListener("dragover", function (ev) { if (hasFiles(ev)) ev.preventDefault(); });
+  document.addEventListener("drop", function (ev) {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    depth = 0;
+    overlay.hidden = true;
+    var files = Array.prototype.filter.call(ev.dataTransfer.files, function (f) { return /\.(md|markdown|txt)$/i.test(f.name); });
+    if (!files.length) return;
+    var csrf = form.querySelector("input[name=csrf]").value;
+    var parent = form.querySelector("input[name=parent]").value;
+    var ok = 0, bad = 0;
+    var sendOne = function (f) {
+      return new Promise(function (resolve) {
+        if (f.size > MAX) { bad++; resolve(); return; }
+        var reader = new FileReader();
+        reader.onload = function () {
+          var body = new URLSearchParams();
+          body.set("csrf", csrf);
+          body.set("parent", parent);
+          body.set("name", f.name.replace(/\.(md|markdown|txt)$/i, ""));
+          body.set("text", String(reader.result || ""));
+          fetch("/api/import", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body.toString() })
+            .then(function (r) { if (r.ok && r.url.indexOf("/l/") >= 0) ok++; else bad++; })
+            .catch(function () { bad++; })
+            .then(resolve);
+        };
+        reader.onerror = function () { bad++; resolve(); };
+        reader.readAsText(f);
+      });
+    };
+    // Un fichier après l'autre : le serveur reste peu sollicité, l'ordre est gardé.
+    files.reduce(function (p, f) { return p.then(function () { return sendOne(f); }); }, Promise.resolve()).then(function () {
+      var msg = (form.getAttribute("data-done") || "").replace("{n}", ok);
+      if (bad) msg += " " + (form.getAttribute("data-failed") || "").replace("{n}", bad);
+      try { sessionStorage.setItem("rcl-import-msg", msg); } catch (e) { /* rien */ }
+      location.reload();
+    });
+  });
+  // Bilan après le rechargement de la page.
+  try {
+    var last = sessionStorage.getItem("rcl-import-msg");
+    if (last) {
+      sessionStorage.removeItem("rcl-import-msg");
+      var p = document.createElement("p");
+      p.className = "msg";
+      p.textContent = last;
+      var main = document.querySelector("main");
+      if (main) main.insertBefore(p, main.firstChild);
+    }
+  } catch (e) { /* rien */ }
+})();

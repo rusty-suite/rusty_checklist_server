@@ -1,0 +1,2180 @@
+//! Vue web du serveur : connexion, accueil (mes listes, récentes, dossiers), dossier, liste
+//! (modifiable selon les droits), résumé, événements en direct.
+//!
+//! Deux espaces : l'**arborescence partagée** (dossiers montés, voir `store`), où chaque
+//! fichier est un modèle ou une liste partagée (`shares`), et l'**espace personnel** de
+//! chaque compte (adresses `~/…`) qui reçoit les copies des modèles utilisés.
+//!
+//! Sécurité (voir aussi `rusty_server::web`) :
+//! - pages rendues par le serveur, **tout texte échappé** ; aucun HTML du fichier n'est
+//!   interprété ; le seul script est `/static/app.js` (pas de script en ligne, CSP stricte) ;
+//! - session par cookie `HttpOnly` / `SameSite=Strict` / `Secure` ; chaque modification exige
+//!   le jeton anti-CSRF de la session ; essais de connexion limités par adresse ;
+//! - droits vérifiés **côté serveur** à chaque requête (voir `Access`) ;
+//! - chemins vérifiés par `store` (jamais hors du dossier des listes).
+
+use super::accounts::{Accounts, Perms, Right};
+use super::store::{EditOutcome, Expect, Store};
+use crate::model::{ItemKind, LineKind, State};
+use crate::protocol::{parse_state, state_name};
+use axum::extract::{ConnectInfo, Form, Path as UrlPath, Query, State as AxState};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use rusty_server::auth::Sessions;
+use rusty_server::web::{enc, esc};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, RwLock};
+
+const COOKIE: &str = "rcl_session";
+const APP_JS: &str = include_str!("static/app.js");
+const STYLE_CSS: &str = include_str!("static/style.css");
+/// Logo du programme (vue web : en-tête, page de connexion, animation d'ouverture) et icône d'onglet.
+const LOGO_SVG: &str = include_str!("../../assets/img/logo-app.svg");
+const FAVICON_PNG: &[u8] = include_bytes!("../../assets/img/logo-app-32.png");
+/// Cookie de session du navigateur : l'animation d'ouverture n'est montrée qu'une fois par visite.
+const SPLASH_COOKIE: &str = "rcl_splash";
+/// Listes récentes gardées par compte.
+const RECENT_MAX: usize = 10;
+
+/// Modification annoncée aux pages ouvertes sur la même liste.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Change {
+    /// Liste concernée, espace personnel distingué par compte (jamais envoyé aux pages).
+    #[serde(skip)]
+    pub key: String,
+    pub path: String,
+    pub line: usize,
+    pub state: String,
+    pub note: String,
+    pub version: u64,
+    pub by: String,
+    /// Pour l'historique affiché en direct : libellé de la ligne et heure (secondes UTC).
+    pub label: String,
+    pub at: u64,
+    /// Copie personnelle créée par cette modification (modèle rempli sans droit de le
+    /// changer) : la page continue sur la copie. Seulement dans la réponse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved: Option<String>,
+    /// Nom donné à cette nouvelle checklist de travail (à proposer de renommer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_name: Option<String>,
+}
+
+/// Textes de la vue web (traduits par le programme, langue de l'interface).
+pub type Texts = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+pub struct AppState {
+    pub accounts: Arc<RwLock<Accounts>>,
+    /// Arborescence partagée (dossiers montés).
+    pub store: Arc<Store>,
+    /// Listes partagées (les autres fichiers sont des modèles).
+    pub shares: RwLock<super::shares::Shares>,
+    /// Historique des modifications des listes partagées.
+    pub history: super::history::History,
+    /// Données du serveur (marques de partage).
+    pub data_dir: std::path::PathBuf,
+    /// Dossier des espaces personnels (un sous-dossier par compte), hors des dossiers partagés.
+    pub personal_root: std::path::PathBuf,
+    pub personal: Mutex<HashMap<String, Arc<Store>>>,
+    /// Verrou des index de copies personnelles (une copie par modèle et par compte).
+    pub copies_lock: Mutex<()>,
+    pub sessions: Sessions<String>,
+    pub changes: tokio::sync::broadcast::Sender<Change>,
+    pub https: bool,
+    pub recent: Mutex<HashMap<String, Vec<String>>>,
+    pub t: Texts,
+}
+
+pub fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(home))
+        .route("/login", get(login_page).post(login))
+        .route("/logout", post(logout))
+        .route("/f", get(folder_root))
+        .route("/f/{*path}", get(folder))
+        .route("/l/{*path}", get(list))
+        .route("/e/{*path}", get(template_editor))
+        .route("/x/{*path}", get(export_list))
+        .route("/api/import", post(api_import))
+        .route("/api/template", post(api_template))
+        .route("/summary", get(summary))
+        .route("/api/edit", post(api_edit))
+        .route("/api/mkdir", post(api_mkdir))
+        .route("/api/mklist", post(api_mklist))
+        .route("/api/use", post(api_use))
+        .route("/api/invite", post(api_invite))
+        .route("/api/unshare", post(api_unshare))
+        .route("/api/revoke", post(api_revoke))
+        .route("/api/rename", post(api_rename))
+        .route("/api/remove", post(api_remove))
+        .route("/api/leave", post(api_leave))
+        .route("/api/delete", post(api_delete))
+        .route("/api/events", get(events))
+        .route("/api/session", get(api_session))
+        .route("/api/browse", get(api_browse))
+        .route("/api/home", get(api_home))
+        .route("/api/list", get(api_list))
+        .route("/api/search", get(api_search))
+        .route("/s", get(search_page))
+        .route("/static/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
+        .route("/static/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE_CSS) }))
+        .route("/static/logo.svg", get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], LOGO_SVG) }))
+        .route("/static/favicon.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], FAVICON_PNG) }))
+        .with_state(state)
+        .layer(axum::middleware::map_response(rusty_server::web::security_headers))
+        .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
+}
+
+// ─── Session ──────────────────────────────────────────────────────────────────
+
+/// Compte et jeton CSRF de la session, ou `None` (non connecté).
+fn session(st: &AppState, headers: &HeaderMap) -> Option<(String, String)> {
+    let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
+    let token = rusty_server::web::cookie_value(cookie, COOKIE)?;
+    let s = st.sessions.get(token)?;
+    // Compte supprimé depuis l'ouverture de la session : plus d'accès.
+    st.accounts.read().ok()?.find(&s.who)?;
+    Some((s.who, s.csrf))
+}
+
+fn to_login() -> Response {
+    Redirect::to("/login").into_response()
+}
+
+fn forbidden(st: &AppState) -> Response {
+    (StatusCode::FORBIDDEN, Html(page(st, &(st.t)("web.forbidden"), "", &format!("<p class=\"msg\">{}</p>", esc(&(st.t)("web.forbidden_text"))), None))).into_response()
+}
+
+/// Droits effectifs d'un compte sur un chemin (vide : aucun accès).
+fn perms(st: &AppState, who: &str, path: &str) -> Perms {
+    st.accounts.read().map(|a| a.perms(who, path)).unwrap_or_default()
+}
+
+// ─── Gabarit ──────────────────────────────────────────────────────────────────
+
+/// Page complète. `csrf` : jeton placé dans une balise meta lue par le script.
+fn page(st: &AppState, title: &str, user: &str, body: &str, csrf: Option<&str>) -> String {
+    page_full(st, title, user, body, csrf, false)
+}
+
+/// Page complète, avec ou sans l'animation d'ouverture (grand logo qui apparaît puis s'efface ;
+/// CSS seulement, désactivée si le système demande moins d'animations).
+fn page_full(st: &AppState, title: &str, user: &str, body: &str, csrf: Option<&str>, splash: bool) -> String {
+    let t = &st.t;
+    let meta = csrf.map(|c| format!("<meta name=\"csrf\" content=\"{}\">", esc(c))).unwrap_or_default();
+    let nav = if user.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<nav><a href=\"/\">{home}</a><a href=\"/f/~\">{mine}</a><a href=\"/f\">{folders}</a><a href=\"/summary\">{summary}</a>\
+             <form method=\"get\" action=\"/s\" class=\"search\" role=\"search\"><input type=\"search\" name=\"q\" maxlength=\"200\" placeholder=\"{search}\" aria-label=\"{search}\"></form>\
+             <form method=\"post\" action=\"/logout\" class=\"logout\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><span>{user}</span><button>{out}</button></form></nav>",
+            home = esc(&t("web.home")),
+            mine = esc(&t("web.my_lists")),
+            folders = esc(&t("web.folders")),
+            summary = esc(&t("web.summary")),
+            search = esc(&t("web.search_placeholder")),
+            csrf = esc(csrf.unwrap_or("")),
+            user = esc(user),
+            out = esc(&t("web.logout")),
+        )
+    };
+    format!(
+        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{meta}\
+         <title>{title} · Rusty Checklist</title><link rel=\"icon\" type=\"image/png\" href=\"/static/favicon.png\"><link rel=\"stylesheet\" href=\"/static/style.css\"></head>\
+         <body>{splash}<header><a class=\"brand\" href=\"/\"><img src=\"/static/logo.svg\" alt=\"\" width=\"30\" height=\"30\"><strong>Rusty Checklist</strong></a>{nav}</header><main>{body}</main><script src=\"/static/app.js\"></script></body></html>",
+        lang = esc(&t("web.lang")),
+        title = esc(title),
+        splash = if splash { "<div class=\"splash\" aria-hidden=\"true\"><img src=\"/static/logo.svg\" alt=\"\"><span>Rusty Checklist</span></div>" } else { "" },
+    )
+}
+
+// ─── Connexion ────────────────────────────────────────────────────────────────
+
+async fn login_page(AxState(st): AxState<Arc<AppState>>) -> Html<String> {
+    Html(login_html(&st, None, ""))
+}
+
+/// Formulaire de connexion. Champs nommés et marqués selon les conventions (`id`/`name`
+/// « username » et « password », `autocomplete`, étiquettes liées) pour que les
+/// gestionnaires de mots de passe les reconnaissent, les remplissent et proposent de les
+/// enregistrer ; après un échec, le nom reste rempli.
+fn login_html(st: &AppState, error: Option<&str>, username: &str) -> String {
+    let t = &st.t;
+    let err = error.map(|e| format!("<p class=\"error\" role=\"alert\">{}</p>", esc(e))).unwrap_or_default();
+    let body = format!(
+        "<form id=\"login\" name=\"login\" method=\"post\" action=\"/login\" autocomplete=\"on\" class=\"card login\"><img class=\"login-logo\" src=\"/static/logo.svg\" alt=\"\"><h1>{title}</h1>{err}\
+         <label for=\"username\">{user}</label>\
+         <input id=\"username\" name=\"username\" type=\"text\" value=\"{name}\" autocomplete=\"username\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\" required maxlength=\"64\" autofocus>\
+         <label for=\"password\">{pass}</label>\
+         <input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required maxlength=\"256\">\
+         <button type=\"submit\" class=\"primary\">{go}</button></form>",
+        name = esc(username),
+        title = esc(&t("web.login")),
+        user = esc(&t("web.user")),
+        pass = esc(&t("web.password")),
+        go = esc(&t("web.login_button")),
+    );
+    page_full(st, &t("web.login"), "", &body, None, true)
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    /// `name` : nom du champ des versions 0.3 et 0.4 (page restée ouverte dans un navigateur).
+    #[serde(alias = "name")]
+    username: String,
+    password: String,
+}
+
+async fn login(AxState(st): AxState<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Form(f): Form<LoginForm>) -> Response {
+    let ip = addr.ip();
+    if st.sessions.locked(ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, Html(login_html(&st, Some(&(st.t)("web.locked")), &f.username))).into_response();
+    }
+    let who = st.accounts.read().ok().and_then(|a| a.login(&f.username, &f.password));
+    let Some(who) = who else {
+        st.sessions.failed(ip);
+        log::warn!("Connexion refusée depuis {ip}");
+        return (StatusCode::UNAUTHORIZED, Html(login_html(&st, Some(&(st.t)("web.login_failed")), &f.username))).into_response();
+    };
+    st.sessions.succeeded(ip);
+    log::info!("Connexion de {who} depuis {ip}");
+    let (token, _) = st.sessions.create(who);
+    let mut res = Redirect::to("/").into_response();
+    if let Ok(v) = HeaderValue::from_str(&rusty_server::web::session_cookie(COOKIE, &token, st.https)) {
+        res.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    res
+}
+
+#[derive(Deserialize)]
+struct CsrfForm {
+    csrf: String,
+}
+
+async fn logout(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<CsrfForm>) -> Response {
+    if let Some((_, csrf)) = session(&st, &headers) {
+        if rusty_server::auth::constant_eq(&csrf, &f.csrf) {
+            if let Some(token) = headers.get(header::COOKIE).and_then(|c| c.to_str().ok()).and_then(|c| rusty_server::web::cookie_value(c, COOKIE)) {
+                st.sessions.remove(token);
+            }
+        }
+    }
+    let mut res = to_login();
+    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("rcl_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"));
+    res
+}
+
+// ─── Espaces et droits ────────────────────────────────────────────────────────
+
+/// Un chemin d'adresse désigne l'arborescence partagée, ou l'espace personnel du compte
+/// connecté s'il commence par `~/` (copies des modèles utilisés).
+struct Target {
+    store: Arc<Store>,
+    /// Chemin dans ce magasin.
+    rel: String,
+    mine: bool,
+}
+
+impl Target {
+    /// Clé des événements en direct : l'espace personnel de chacun est séparé.
+    fn key(&self, who: &str) -> String {
+        if self.mine {
+            format!("~{}/{}", who.to_lowercase(), self.rel)
+        } else {
+            self.rel.clone()
+        }
+    }
+
+    /// Chemin d'adresse (`~/…` pour l'espace personnel).
+    fn url_path(&self) -> String {
+        if self.mine {
+            format!("~/{}", self.rel)
+        } else {
+            self.rel.clone()
+        }
+    }
+}
+
+fn target(st: &AppState, who: &str, path: &str) -> Option<Target> {
+    let path = path.trim_matches('/');
+    let (mine, rel) = match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => (true, rest.trim_start_matches('/')),
+        _ => (false, path),
+    };
+    super::store::segments(rel)?;
+    let store = if mine { personal_store(st, who)? } else { st.store.clone() };
+    Some(Target { store, rel: rel.to_string(), mine })
+}
+
+/// Magasin de l'espace personnel d'un compte (créé à la première utilisation).
+/// Dossier de l'espace personnel d'un compte.
+fn personal_dir(st: &AppState, who: &str) -> std::path::PathBuf {
+    st.personal_root.join(format!("u_{}", who.to_lowercase()))
+}
+
+/// Index des copies personnelles d'un compte (modèle d'origine, nom affiché).
+fn copies_of(st: &AppState, who: &str) -> super::copies::Copies {
+    super::copies::Copies::load(&personal_dir(st, who))
+}
+
+/// Nom affiché d'une liste de l'espace personnel (copie : le nom qu'on lui a donné).
+fn mine_name(copies: &super::copies::Copies, rel: &str) -> String {
+    copies.display_name(rel)
+}
+
+/// Précision d'une checklist de travail : le modèle dont elle vient (vide sinon). Elle la
+/// distingue du modèle dans les listes, même si on lui a laissé un nom proche.
+fn mine_sub(st: &AppState, copies: &super::copies::Copies, rel: &str) -> String {
+    copies.info(rel).map(|c| c.source.as_str()).filter(|s| !s.is_empty()).map(|s| (st.t)("web.from_template").replace("{name}", &stem_of(s))).unwrap_or_default()
+}
+
+/// Nom par défaut d'une nouvelle checklist de travail : le nom du modèle et la date du jour,
+/// pour ne jamais la confondre avec le modèle (l'utilisateur est invité à la renommer).
+pub fn working_name(template: &str, date: &str) -> String {
+    format!("{template} ({date})")
+}
+
+fn personal_store(st: &AppState, who: &str) -> Option<Arc<Store>> {
+    let mut cache = st.personal.lock().ok()?;
+    let key = who.to_lowercase();
+    if let Some(s) = cache.get(&key) {
+        return Some(s.clone());
+    }
+    // Préfixe « u_ » : un nom de compte (« .. » compris) reste un seul segment sûr.
+    let dir = st.personal_root.join(format!("u_{key}"));
+    std::fs::create_dir_all(&dir).ok()?;
+    let s = Arc::new(Store::new(dir));
+    cache.insert(key, s.clone());
+    Some(s)
+}
+
+/// Ce qu'un compte peut faire sur une liste ou un dossier.
+///
+/// Un **modèle n'est jamais modifié** depuis le web : le remplir crée la copie personnelle,
+/// le partager crée une nouvelle liste partagée à côté.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Access {
+    view: bool,
+    /// Changer les cases et les notes (liste partagée, ou sa propre copie).
+    fill: bool,
+    /// En faire une copie personnelle (automatique au premier changement d'un modèle).
+    copy: bool,
+    /// Créer une nouvelle liste partagée à partir de ce modèle (droit « Créer » sur son dossier).
+    share_new: bool,
+    /// Refaire un modèle d'une liste partagée.
+    unshare: bool,
+    /// Sa propre copie : la partager dans un dossier (déplacée).
+    publish: bool,
+    /// Créer des dossiers et des listes ici.
+    create: bool,
+    /// Liste partagée (sinon modèle).
+    shared: bool,
+    /// Régler avec qui la liste est partagée (personne qui l'a partagée, administrateur,
+    /// « Modifier les modèles » sur le dossier).
+    edit_audience: bool,
+    /// Modifier le contenu du modèle lui-même (éditeur web, droit « Modifier les modèles »).
+    edit_template: bool,
+}
+
+fn access(st: &AppState, who: &str, t: &Target) -> Access {
+    if t.mine {
+        // Son propre espace : tout ; partager déplace la liste dans un dossier commun.
+        let is_list = t.rel.to_ascii_lowercase().ends_with(".md");
+        return Access { view: true, fill: true, create: true, publish: is_list, ..Default::default() };
+    }
+    let r = perms(st, who, &t.rel);
+    let (shared, audience) = st.shares.read().map(|s| (s.is_shared(&t.rel), s.audience(&t.rel))).unwrap_or_default();
+    // Liste partagée avec des personnes choisies : seules elles (et qui l'a partagée, et les
+    // administrateurs) la voient et la remplissent, quel que soit leur droit sur le dossier.
+    if shared && audience.restricted() {
+        let groups = st.accounts.read().map(|a| a.group_names_of(who)).unwrap_or_default();
+        let admin = st.accounts.read().is_ok_and(|a| a.find(who).is_some_and(|x| x.admin));
+        let owner = audience.owner.eq_ignore_ascii_case(who);
+        if !(audience.includes(who, &groups) || owner || admin) {
+            return Access::default();
+        }
+        let manager = r.allows(Right::EditTemplates);
+        return Access { view: true, fill: true, unshare: manager, edit_audience: owner || manager, shared: true, ..Default::default() };
+    }
+    if r.is_empty() {
+        return Access::default();
+    }
+    // Le dossier de la liste : c'est là que la nouvelle liste partagée serait créée.
+    let parent = t.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    Access {
+        view: true,
+        fill: shared && r.allows(Right::Collaborate),
+        copy: !shared && r.allows(Right::Use),
+        share_new: !shared && perms(st, who, parent).allows(Right::Create),
+        unshare: shared && r.allows(Right::EditTemplates),
+        publish: false,
+        create: r.allows(Right::Create),
+        shared,
+        edit_audience: shared && (r.allows(Right::EditTemplates) || audience.owner.eq_ignore_ascii_case(who)),
+        edit_template: !shared && r.allows(Right::EditTemplates),
+    }
+}
+
+/// La liste (de l'arborescence partagée) est-elle visible pour ce compte ?
+/// La liste (de l'arborescence partagée) existe-t-elle encore, et ce compte y a-t-il accès ?
+/// Une liste supprimée ou retirée n'apparaît plus nulle part (cartes, accueil, client).
+fn visible(st: &AppState, who: &str, rel: &str) -> bool {
+    st.store.resolve(rel).is_some_and(|p| p.is_file()) && access(st, who, &Target { store: st.store.clone(), rel: rel.to_string(), mine: false }).view
+}
+
+/// Champs répétés d'un formulaire (cases à cocher « account » et « group »).
+fn form_values(form: &[(String, String)], key: &str) -> Vec<String> {
+    form.iter().filter(|(k, _)| k == key).map(|(_, v)| v.clone()).collect()
+}
+
+fn form_value<'a>(form: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    form.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+/// Partage demandé dans un formulaire : seuls les comptes et groupes existants sont gardés.
+fn audience_from(st: &AppState, who: &str, form: &[(String, String)]) -> super::shares::Audience {
+    let Ok(acc) = st.accounts.read() else { return Default::default() };
+    let accounts = form_values(form, "account").into_iter().filter_map(|n| acc.find(&n).map(|a| a.name.clone())).filter(|n| !n.eq_ignore_ascii_case(who)).collect();
+    let groups = form_values(form, "group").into_iter().filter_map(|n| acc.groups.iter().find(|g| g.name.eq_ignore_ascii_case(&n)).map(|g| g.name.clone())).collect();
+    super::shares::Audience { owner: who.to_string(), accounts, groups, ..Default::default() }
+}
+
+/// Cases « partager avec » : comptes (sauf soi-même) et groupes ; rien de coché = tous ceux
+/// qui ont accès au dossier.
+fn audience_picker(st: &AppState, who: &str, current: &super::shares::Audience) -> String {
+    let t = &st.t;
+    let Ok(acc) = st.accounts.read() else { return String::new() };
+    // Une rangée par groupe puis par personne : initiale, nom, « groupe » ; recherche au-dessus
+    // (filtrée par app.js) ; les rangées cochées ressortent (CSS).
+    let row = |field: &str, n: &str, chosen: &[String], kind: &str| -> String {
+        let on = if chosen.iter().any(|c| c.eq_ignore_ascii_case(n)) { " checked" } else { "" };
+        let initial: String = n.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+        format!(
+            "<li data-name=\"{lower}\"><label><input type=\"checkbox\" name=\"{field}\" value=\"{v}\"{on}><span class=\"avatar {cls}\">{i}</span><span class=\"pname\">{v}</span><span class=\"ptype\">{kind}</span></label></li>",
+            lower = esc(&n.to_lowercase()),
+            v = esc(n),
+            i = esc(&initial),
+            cls = if field == "group" { "group" } else { "user" },
+            kind = esc(kind),
+        )
+    };
+    let mut rows = String::new();
+    for g in &acc.groups {
+        rows.push_str(&row("group", &g.name, &current.groups, &t("web.group_word")));
+    }
+    for a in acc.accounts.iter().filter(|a| !a.name.eq_ignore_ascii_case(who)) {
+        rows.push_str(&row("account", &a.name, &current.accounts, ""));
+    }
+    if rows.is_empty() {
+        return format!("<p class=\"muted\">{}</p>", esc(&t("web.nobody_to_invite")));
+    }
+    format!(
+        "<div class=\"picker\"><input type=\"search\" class=\"picker-filter\" placeholder=\"{ph}\" aria-label=\"{ph}\"><ul class=\"picker-list\">{rows}</ul></div>",
+        ph = esc(&t("web.search_people")),
+    )
+}
+
+/// « Partagée avec : … » d'une liste partagée.
+fn audience_text(st: &AppState, a: &super::shares::Audience) -> String {
+    let t = &st.t;
+    if !a.restricted() {
+        return t("web.shared_everyone");
+    }
+    let mut names: Vec<String> = a.groups.iter().map(|g| t("web.group_named").replace("{group}", g)).collect();
+    names.extend(a.accounts.iter().cloned());
+    t("web.shared_with_list").replace("{names}", &names.join(", "))
+}
+
+/// Dossiers réels où le compte peut créer une liste (pour « Partager ma liste »).
+fn creatable_folders(st: &AppState, who: &str) -> Vec<String> {
+    st.store.all_dirs().into_iter().filter(|d| perms(st, who, d).allows(Right::Create)).collect()
+}
+
+// ─── Accueil, dossiers, résumé ────────────────────────────────────────────────
+
+/// Icônes des cartes (SVG en ligne : aucun script, aucune ressource externe).
+const ICON_FOLDER: &str = "<svg class=\"ico folder\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z\"/></svg>";
+const ICON_LIST: &str = "<svg class=\"ico list\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"4\" y=\"3\" width=\"16\" height=\"18\" rx=\"2\"/><path d=\"M7.5 8.5l1.5 1.5 3-3M14 9h3M7.5 14.5l1.5 1.5 3-3M14 15h3\"/></svg>";
+const ICON_SHARED: &str = "<svg class=\"ico list shared\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"4\" y=\"3\" width=\"16\" height=\"18\" rx=\"2\"/><circle cx=\"9\" cy=\"10\" r=\"2\"/><circle cx=\"15\" cy=\"10\" r=\"2\"/><path d=\"M6 17c.6-2 1.8-3 3-3s2.4 1 3 3M12 17c.6-2 1.8-3 3-3s2.4 1 3 3\"/></svg>";
+
+fn progress_html(p: Option<(usize, usize, usize)>, t: &dyn Fn(&str) -> String) -> String {
+    let Some((done, total, bad)) = p else { return String::new() };
+    let pct = if total == 0 { 0 } else { done * 100 / total };
+    let bad_html = if bad > 0 { format!(" <span class=\"bad\">{}</span>", esc(&t("web.issues").replace("{n}", &bad.to_string()))) } else { String::new() };
+    format!("<div class=\"bar\"><span style=\"width:{pct}%\"></span></div><small>{done}/{total} · {pct} %{bad_html}</small>")
+}
+
+/// Ce qu'un compte voit d'une checklist : **à commencer** (modèle pas encore rempli),
+/// **en cours** (sa liste) ou **partagée** (remplie à plusieurs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardState {
+    Start,
+    Progress,
+    Shared,
+}
+
+impl CardState {
+    fn key(self) -> &'static str {
+        match self {
+            CardState::Start => "start",
+            CardState::Progress => "progress",
+            CardState::Shared => "shared",
+        }
+    }
+}
+
+/// Carte d'une checklist, telle que le compte la voit.
+struct Card {
+    /// Adresse ouverte au clic (sa liste si elle existe, sinon le modèle).
+    url: String,
+    name: String,
+    sub: String,
+    progress: Option<(usize, usize, usize)>,
+    state: CardState,
+    modified: u64,
+}
+
+/// Nom affiché d'une liste partagée (rangée sous un identifiant caché).
+fn shared_name(shares: &super::shares::Shares, path: &str) -> String {
+    let a = shares.audience(path);
+    if a.name.is_empty() { stem_of(path) } else { a.name }
+}
+
+fn stem_of(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).trim_end_matches(".md").to_string()
+}
+
+fn modified_of(p: Option<std::path::PathBuf>) -> u64 {
+    p.and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// La liste du compte pour un modèle : sa copie, ou la liste partagée qu'elle est devenue.
+fn my_list_of(st: &AppState, who: &str, copies: &super::copies::Copies, source: &str) -> Option<String> {
+    if let Some(file) = copies.of_source(&personal_dir(st, who), source) {
+        return Some(format!("~/{file}"));
+    }
+    copies.shared_of(source).filter(|p| st.shares.read().is_ok_and(|s| s.is_shared(p)) && visible(st, who, p))
+}
+
+/// Carte d'une liste de l'arborescence partagée, pour ce compte (`None` : invisible).
+fn shared_tree_card(st: &AppState, who: &str, copies: &super::copies::Copies, shares: &super::shares::Shares, rel: &str, progress: Option<(usize, usize, usize)>) -> Option<Card> {
+    if !visible(st, who, rel) {
+        return None;
+    }
+    if shares.is_shared(rel) {
+        let a = shares.audience(rel);
+        let sub = if a.restricted() { audience_text(st, &a) } else { String::new() };
+        return Some(Card { url: rel.to_string(), name: shared_name(shares, rel), sub, progress, state: CardState::Shared, modified: modified_of(st.store.resolve(rel)) });
+    }
+    // Modèle : sa liste s'il l'a commencée, sinon « à commencer ».
+    match my_list_of(st, who, copies, rel) {
+        Some(url) => {
+            let t = target(st, who, &url)?;
+            let progress = t.store.read(&t.rel).map(|(d, _)| super::store::progress_of(&d));
+            let state = if t.mine { CardState::Progress } else { CardState::Shared };
+            Some(Card { url, name: stem_of(rel), sub: String::new(), progress, state, modified: modified_of(t.store.resolve(&t.rel)) })
+        }
+        None => Some(Card { url: rel.to_string(), name: stem_of(rel), sub: String::new(), progress: None, state: CardState::Start, modified: 0 }),
+    }
+}
+
+/// Mes listes, classées : en cours (les miennes), on m'a invité, j'ai invité.
+struct MyLists {
+    progress: Vec<Card>,
+    invited: Vec<Card>,
+    by_me: Vec<Card>,
+}
+
+/// Classe « mes checklists » : une liste partagée par moi va dans « j'ai invité » (avec
+/// qui), une liste partagée par quelqu'un d'autre dans « on m'a invité » (par qui).
+fn my_lists(st: &AppState, who: &str) -> MyLists {
+    let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
+    let mut out = MyLists { progress: Vec::new(), invited: Vec::new(), by_me: Vec::new() };
+    for mut c in my_checklists(st, who) {
+        if c.state != CardState::Shared {
+            out.progress.push(c);
+            continue;
+        }
+        let a = shares.audience(&c.url);
+        if a.owner.eq_ignore_ascii_case(who) {
+            c.sub = audience_text(st, &a);
+            out.by_me.push(c);
+        } else {
+            c.sub = if a.owner.is_empty() { (st.t)("web.shared_everyone") } else { (st.t)("web.invited_by").replace("{name}", &a.owner) };
+            out.invited.push(c);
+        }
+    }
+    out
+}
+
+/// « Mes checklists » : mes listes en cours et les listes partagées avec moi, les plus
+/// récemment modifiées d'abord.
+fn my_checklists(st: &AppState, who: &str) -> Vec<Card> {
+    let copies = copies_of(st, who);
+    let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
+    let mut cards = Vec::new();
+    if let Some(store) = personal_store(st, who) {
+        for e in store.all_lists(&|_| true) {
+            let modified = e.modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+            cards.push(Card { url: format!("~/{}", e.path), name: mine_name(&copies, &e.path), sub: mine_sub(&st, &copies, &e.path), progress: e.progress, state: CardState::Progress, modified });
+        }
+    }
+    let groups = st.accounts.read().map(|a| a.group_names_of(who)).unwrap_or_default();
+    let mut shared: Vec<String> = shares.shared_with(who, &groups);
+    // Listes partagées avec tout un dossier, ouvertes récemment.
+    let recent: Vec<String> = st.recent.lock().ok().and_then(|r| r.get(who).cloned()).unwrap_or_default();
+    shared.extend(recent.into_iter().filter(|p| !p.starts_with('~') && shares.is_shared(p)));
+    shared.sort();
+    shared.dedup();
+    for p in shared {
+        let progress = st.store.read(&p).map(|(d, _)| super::store::progress_of(&d));
+        if let Some(c) = shared_tree_card(st, who, &copies, &shares, &p, progress) {
+            cards.push(c);
+        }
+    }
+    cards.sort_by(|a, b| b.modified.cmp(&a.modified));
+    cards
+}
+
+/// Ce que le compte peut faire d'une liste (menu du clic droit, page de la liste, client).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ListRights {
+    rename: bool,
+    /// Se retirer du partage : nommé dans un partage restreint, sans en être propriétaire.
+    leave: bool,
+    /// Accès donné par un groupe du partage : on ne peut pas s'en retirer seul.
+    leave_via_group: bool,
+    remove: bool,
+}
+
+fn list_rights(st: &AppState, who: &str, url: &str) -> ListRights {
+    let Some(tg) = target(st, who, url) else { return ListRights::default() };
+    let a = access(st, who, &tg);
+    if !a.view {
+        return ListRights::default();
+    }
+    let audience = if a.shared { st.shares.read().map(|s| s.audience(&tg.rel)).unwrap_or_default() } else { Default::default() };
+    let owner = !audience.owner.is_empty() && audience.owner.eq_ignore_ascii_case(who);
+    let named = audience.accounts.iter().any(|x| x.eq_ignore_ascii_case(who));
+    let groups = st.accounts.read().map(|x| x.group_names_of(who)).unwrap_or_default();
+    let manage = !tg.mine && perms(st, who, &tg.rel).allows(Right::Manage);
+    let restricted = a.shared && audience.restricted() && !owner;
+    ListRights {
+        rename: tg.mine || (a.shared && a.edit_audience),
+        leave: restricted && named,
+        leave_via_group: restricted && !named && audience.includes(who, &groups),
+        remove: tg.mine || (a.shared && (owner || manage)) || (!a.shared && manage),
+    }
+}
+
+/// Menu du clic droit d'une carte : seulement les actions permises au compte. Les actions
+/// sensibles ouvrent la page de la liste sur leur confirmation (`#rename`, `#leave`, `#remove`).
+fn card_menu(st: &AppState, who: &str, c: &Card) -> String {
+    let t = &st.t;
+    let r = list_rights(st, who, &c.url);
+    let href = path_url(&c.url);
+    let mut items = format!(
+        "<a role=\"menuitem\" href=\"/l/{href}\">{open}</a><a role=\"menuitem\" href=\"/l/{href}\" target=\"_blank\" rel=\"noopener\">{tab}</a>\
+         <a role=\"menuitem\" href=\"/x/{href}?format=md\">{md}</a><a role=\"menuitem\" href=\"/x/{href}?format=html\" target=\"_blank\" rel=\"noopener\">{html}</a>",
+        open = esc(&t("web.menu_open")),
+        tab = esc(&t("web.menu_new_tab")),
+        md = esc(&t("export.markdown")),
+        html = esc(&t("export.html")),
+    );
+    if r.rename {
+        items.push_str(&format!("<a role=\"menuitem\" href=\"/l/{href}#rename\">{}</a>", esc(&t("web.rename"))));
+    }
+    if r.leave {
+        items.push_str(&format!("<a role=\"menuitem\" class=\"danger\" href=\"/l/{href}#leave\">{}</a>", esc(&t("web.leave"))));
+    } else if r.leave_via_group {
+        items.push_str(&format!("<span role=\"menuitem\" aria-disabled=\"true\" class=\"disabled\" title=\"{tip}\">{}</span>", esc(&t("web.leave")), tip = esc(&t("web.leave_via_group"))));
+    }
+    if r.remove {
+        items.push_str(&format!("<a role=\"menuitem\" class=\"danger\" href=\"/l/{href}#remove\">{}</a>", esc(&t("web.remove"))));
+    }
+    format!("<div class=\"ctx-menu\" role=\"menu\" hidden>{items}</div>")
+}
+
+fn card_html(st: &AppState, who: &str, c: &Card) -> String {
+    let t = &st.t;
+    let (icon, class, key) = match c.state {
+        CardState::Start => (ICON_LIST, "template", "web.badge_template"),
+        CardState::Progress => (ICON_LIST, "mine", "web.badge_mine"),
+        CardState::Shared => (ICON_SHARED, "shared", "web.badge_shared"),
+    };
+    let prog = if c.state == CardState::Start { format!("<small class=\"muted\">{}</small>", esc(&t("web.start_hint"))) } else { progress_html(c.progress, &**t) };
+    format!(
+        "<a class=\"card entry\" href=\"/l/{href}\">{icon}<div class=\"body\"><div class=\"title\"><strong>{name}</strong><span class=\"badge {class}\">{badge}</span></div>{sub}{prog}</div></a>{menu}",
+        href = path_url(&c.url),
+        name = esc(&c.name),
+        badge = esc(&t(key)),
+        sub = if c.sub.is_empty() { String::new() } else { format!("<small class=\"muted\">{}</small>", esc(&c.sub)) },
+        menu = card_menu(st, who, c),
+    )
+}
+
+/// Badge d'une liste : modèle, liste partagée ou copie personnelle.
+fn badge(t: &dyn Fn(&str) -> String, mine: bool, shared: bool) -> String {
+    let (class, key) = if mine {
+        ("mine", "web.badge_mine")
+    } else if shared {
+        ("shared", "web.badge_shared")
+    } else {
+        ("template", "web.badge_template")
+    };
+    format!("<span class=\"badge {class}\">{}</span>", esc(&t(key)))
+}
+
+
+fn folder_card(url: &str, name: &str) -> String {
+    format!("<a class=\"card entry dir\" href=\"/f/{}\">{ICON_FOLDER}<div class=\"body\"><strong>{}</strong></div></a>", path_url(url), esc(name))
+}
+
+async fn home(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let t = &st.t;
+    let first_visit = !headers.get(header::COOKIE).and_then(|c| c.to_str().ok()).is_some_and(|c| rusty_server::web::cookie_value(c, SPLASH_COOKIE).is_some());
+    let mut body = format!("<h1>{}</h1>", esc(&t("web.my_checklists")));
+    let mine = my_lists(&st, &who);
+    let grid = |cards: &[Card]| -> String { format!("<div class=\"grid\">{}</div>", cards.iter().map(|c| card_html(&st, &who, c)).collect::<String>()) };
+    if mine.progress.is_empty() {
+        body.push_str(&format!("<p class=\"msg\">{}</p>", esc(&t("web.no_mine"))));
+    } else {
+        body.push_str(&grid(&mine.progress));
+    }
+    if !mine.invited.is_empty() || !mine.by_me.is_empty() {
+        body.push_str(&format!("<h2>{}</h2>", esc(&t("web.my_shares"))));
+        if !mine.invited.is_empty() {
+            body.push_str(&format!("<h3>{}</h3>{}", esc(&t("web.invited_me")), grid(&mine.invited)));
+        }
+        if !mine.by_me.is_empty() {
+            body.push_str(&format!("<h3>{}</h3>{}", esc(&t("web.invited_by_me")), grid(&mine.by_me)));
+        }
+    }
+    body.push_str(&format!("<h2>{}</h2>", esc(&t("web.start_checklist"))));
+    body.push_str(&folder_html(&st, &who, ""));
+    let mut res = Html(page_full(&st, &t("web.home"), &who, &body, Some(&csrf), first_visit)).into_response();
+    if first_visit {
+        let secure = if st.https { "; Secure" } else { "" };
+        if let Ok(v) = HeaderValue::from_str(&format!("{SPLASH_COOKIE}=1; Path=/; HttpOnly; SameSite=Strict{secure}")) {
+            res.headers_mut().append(header::SET_COOKIE, v);
+        }
+    }
+    res
+}
+
+/// Chemin relatif → adresse (chaque segment encodé ; `~` gardé tel quel).
+fn path_url(p: &str) -> String {
+    p.split('/').map(|s| if s == "~" { "~".to_string() } else { enc(s) }).collect::<Vec<_>>().join("/")
+}
+
+/// Cartes d'un dossier partagé : dossiers puis listes, selon les droits du compte.
+fn folder_html(st: &AppState, who: &str, path: &str) -> String {
+    let t = &st.t;
+    let entries = st.store.list_dir(path).unwrap_or_default();
+    let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
+    let copies = copies_of(st, who);
+    let (mut dirs, mut lists) = (String::new(), String::new());
+    for e in entries {
+        // Un dossier est montré s'il contient au moins un élément accessible ; une liste, si elle est lisible.
+        if e.is_dir {
+            if !perms(st, who, &e.path).is_empty() || subtree_visible(st, who, &e.path) {
+                dirs.push_str(&folder_card(&e.path, &e.name));
+            }
+        } else if let Some(c) = shared_tree_card(st, who, &copies, &shares, &e.path, e.progress) {
+            lists.push_str(&card_html(st, who, &c));
+        }
+    }
+    if dirs.is_empty() && lists.is_empty() {
+        return format!("<p class=\"msg\">{}</p>", esc(&t("web.empty_folder")));
+    }
+    format!("<div class=\"grid\">{dirs}{lists}</div>")
+}
+
+/// Un compte a-t-il un droit sur un sous-dossier (pour montrer le chemin qui y mène) ?
+fn subtree_visible(st: &AppState, who: &str, path: &str) -> bool {
+    st.accounts.read().is_ok_and(|a| a.has_rule_below(who, path, |f| st.store.resolve(f).is_some_and(|p| p.is_dir())))
+}
+
+/// Fil d'Ariane d'un dossier : chaque niveau est un lien.
+fn breadcrumb(st: &AppState, path: &str, mine: bool) -> String {
+    let t = &st.t;
+    let (root_url, root_name) = if mine { ("/f/~".to_string(), t("web.my_lists")) } else { ("/f".to_string(), t("web.folders")) };
+    let mut html = format!("<nav class=\"crumbs\"><a href=\"{root_url}\">{}</a>", esc(&root_name));
+    let mut acc = String::new();
+    for seg in path.split('/').filter(|s| !s.is_empty()) {
+        acc = if acc.is_empty() { seg.to_string() } else { format!("{acc}/{seg}") };
+        let url = if mine { format!("~/{acc}") } else { acc.clone() };
+        html.push_str(&format!(" / <a href=\"/f/{}\">{}</a>", path_url(&url), esc(seg)));
+    }
+    html.push_str("</nav>");
+    html
+}
+
+async fn folder_root(st: AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
+    folder(st, headers, UrlPath(String::new())).await
+}
+
+async fn folder(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(path): UrlPath<String>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, &path) else { return forbidden(&st) };
+    if !tg.store.is_dir(&tg.rel) {
+        return forbidden(&st);
+    }
+    let a = access(&st, &who, &tg);
+    if !tg.mine && !tg.rel.is_empty() && !a.view && !subtree_visible(&st, &who, &tg.rel) {
+        return forbidden(&st);
+    }
+    let t = &st.t;
+    let mut body = breadcrumb(&st, &tg.rel, tg.mine);
+    if tg.mine && tg.rel.is_empty() {
+        // « Mes listes » : les miennes, en cours ou que j'ai partagées (elles restent les miennes),
+        // puis celles où l'on m'a invité.
+        let lists = my_lists(&st, &who);
+        let grid = |cards: &[Card]| -> String { format!("<div class=\"grid\">{}</div>", cards.iter().map(|c| card_html(&st, &who, c)).collect::<String>()) };
+        let own: Vec<Card> = lists.progress.into_iter().chain(lists.by_me).collect();
+        body.push_str(&if own.is_empty() { format!("<p class=\"msg\">{}</p>", esc(&t("web.no_mine"))) } else { grid(&own) });
+        if !lists.invited.is_empty() {
+            body.push_str(&format!("<h2>{}</h2>{}", esc(&t("web.invited_me")), grid(&lists.invited)));
+        }
+    } else if tg.mine {
+        let entries = tg.store.list_dir(&tg.rel).unwrap_or_default();
+        let copies = copies_of(&st, &who);
+        let cards: String = entries
+            .iter()
+            .map(|e| {
+                if e.is_dir {
+                    folder_card(&format!("~/{}", e.path), &e.name)
+                } else {
+                    card_html(&st, &who, &Card { url: format!("~/{}", e.path), name: mine_name(&copies, &e.path), sub: mine_sub(&st, &copies, &e.path), progress: e.progress, state: CardState::Progress, modified: 0 })
+                }
+            })
+            .collect();
+        body.push_str(&if cards.is_empty() { format!("<p class=\"msg\">{}</p>", esc(&t("web.no_mine"))) } else { format!("<div class=\"grid\">{cards}</div>") });
+    } else {
+        body.push_str(&folder_html(&st, &who, &tg.rel));
+    }
+    if !tg.mine && !tg.rel.is_empty() && !tg.store.is_mount_point(&tg.rel) && perms(&st, &who, &tg.rel).allows(Right::Manage) {
+        body.push_str(&format!("<div class=\"actions\">{}</div>", danger_form(&st, "/api/remove", &csrf, &tg.rel, &t("web.remove_folder"))));
+    }
+    // Importer un fichier .md : modèle dans un dossier (« Créer »), ou liste dans « Mes listes ».
+    if (tg.mine || a.create) && tg.store.resolve(&tg.rel).is_some_and(|d| d.is_dir()) {
+        body.push_str(&import_form(&st, &csrf, &tg.url_path(), tg.mine));
+    }
+    // Création seulement dans un vrai dossier (pas un dossier virtuel de montage).
+    if a.create && tg.store.resolve(&tg.rel).is_some_and(|d| d.is_dir()) {
+        body.push_str(&format!(
+            "<div class=\"actions\"><form method=\"post\" action=\"/api/mkdir\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{c}\"><input type=\"hidden\" name=\"parent\" value=\"{p}\">\
+             <input name=\"name\" required maxlength=\"120\" placeholder=\"{dir_ph}\"><button>{dir}</button></form>\
+             <form method=\"post\" action=\"/api/mklist\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{c}\"><input type=\"hidden\" name=\"parent\" value=\"{p}\">\
+             <input name=\"name\" required maxlength=\"120\" placeholder=\"{list_ph}\"><button class=\"primary\">{list}</button></form></div>",
+            c = esc(&csrf),
+            p = esc(&tg.url_path()),
+            dir_ph = esc(&t("web.folder_name")),
+            dir = esc(&t("web.new_folder")),
+            list_ph = esc(&t(if tg.mine { "web.list_name" } else { "web.template_name" })),
+            list = esc(&t(if tg.mine { "web.new_list" } else { "web.new_template" })),
+        ));
+    }
+    let title = if tg.rel.is_empty() { t(if tg.mine { "web.my_lists" } else { "web.folders" }) } else { tg.rel.clone() };
+    Html(page(&st, &title, &who, &body, Some(&csrf))).into_response()
+}
+
+async fn summary(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let t = &st.t;
+    let mut body = format!("<h1>{}</h1>", esc(&t("web.summary")));
+    let mine = my_checklists(&st, &who);
+    if !mine.is_empty() {
+        body.push_str(&format!("<h2>{}</h2><div class=\"grid\">", esc(&t("web.my_checklists"))));
+        for c in &mine {
+            body.push_str(&card_html(&st, &who, c));
+        }
+        body.push_str("</div>");
+    }
+    let copies = copies_of(&st, &who);
+    let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
+    let cards: Vec<Card> = st.store.all_lists(&|p| visible(&st, &who, p)).iter().filter_map(|e| shared_tree_card(&st, &who, &copies, &shares, &e.path, e.progress)).collect();
+    body.push_str(&format!("<h2>{}</h2>", esc(&t("web.folders"))));
+    if cards.is_empty() {
+        body.push_str(&format!("<p class=\"msg\">{}</p>", esc(&t("web.empty_folder"))));
+    } else {
+        body.push_str("<div class=\"grid\">");
+        for c in &cards {
+            body.push_str(&card_html(&st, &who, c));
+        }
+        body.push_str("</div>");
+    }
+    Html(page(&st, &t("web.summary"), &who, &body, Some(&csrf))).into_response()
+}
+
+/// Date UTC lisible `AAAA-MM-JJ HH:MM` (algorithme de H. Hinnant).
+fn format_date(secs: u64) -> String {
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
+}
+
+// ─── Liste ────────────────────────────────────────────────────────────────────
+
+/// Petit formulaire d'une action (bouton), avec le jeton anti-CSRF.
+fn action_form(action: &str, csrf: &str, path: &str, extra: &str, label: &str, class: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"{action}\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"path\" value=\"{}\">{extra}<button class=\"{class}\">{}</button></form>",
+        esc(csrf),
+        esc(path),
+        esc(label),
+    )
+}
+
+#[derive(Deserialize, Default)]
+struct ViewQuery {
+    /// `template` : voir le modèle même si l'on a déjà sa liste.
+    #[serde(default)]
+    view: Option<String>,
+}
+
+async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(path): UrlPath<String>, Query(vq): Query<ViewQuery>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, &path) else { return forbidden(&st) };
+    let a = access(&st, &who, &tg);
+    if !a.view {
+        return forbidden(&st);
+    }
+    // Modèle dont on a déjà sa liste (copie, ou partagée depuis) : c'est elle qui s'ouvre ;
+    // le modèle reste visible sur demande (« Voir le modèle »).
+    let copies = copies_of(&st, &who);
+    let my_list = if !tg.mine && !a.shared && (a.copy || a.view) { my_list_of(&st, &who, &copies, &tg.rel) } else { None };
+    let viewing_template = vq.view.as_deref() == Some("template");
+    if let (Some(list), false) = (&my_list, viewing_template) {
+        return Redirect::to(&format!("/l/{}", path_url(list))).into_response();
+    }
+    // Modèle d'origine de la liste affichée (sa copie, ou une liste partagée par « Inviter… »).
+    let source = if tg.mine {
+        copies.info(&tg.rel).map(|c| c.source.clone())
+    } else if a.shared {
+        st.shares.read().ok().map(|s| s.audience(&tg.rel).source).filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let Some((doc, version)) = tg.store.read(&tg.rel) else { return forbidden(&st) };
+    let url = tg.url_path();
+    if !tg.mine {
+        if let Ok(mut recent) = st.recent.lock() {
+            let list = recent.entry(who.clone()).or_default();
+            list.retain(|p| p != &url);
+            list.insert(0, url.clone());
+            list.truncate(RECENT_MAX);
+        }
+    }
+    let t = &st.t;
+    let (done, total, bad) = super::store::progress_of(&doc);
+    // Bandeau : nature de la liste et actions permises.
+    let explain = if tg.mine {
+        "web.explain_mine"
+    } else if a.shared {
+        if a.fill { "web.explain_shared" } else { "web.explain_shared_ro" }
+    } else if a.copy {
+        "web.explain_template_auto"
+    } else {
+        "web.explain_template"
+    };
+    // Modèle : la première modification crée la copie personnelle (l'original ne change pas) ;
+    // si l'on a déjà sa liste, le modèle se regarde sans se remplir.
+    let auto_copy = a.copy && my_list.is_none();
+    let editable = a.fill || auto_copy;
+    let explain = if my_list.is_some() { "web.explain_template_view" } else if tg.mine && source.is_some() { "web.explain_my_list" } else { explain };
+    // Nom affiché et propriétaire (sa liste, ou la personne qui a partagé la liste).
+    let display = if tg.mine { copies.display_name(&tg.rel) } else if a.shared { st.shares.read().map(|s| shared_name(&s, &tg.rel)).unwrap_or_default() } else { stem_of(&tg.rel) };
+    let owner = if tg.mine { who.clone() } else if a.shared { st.shares.read().map(|s| s.audience(&tg.rel).owner).unwrap_or_default() } else { String::new() };
+    let can_rename = tg.mine || (a.shared && a.edit_audience);
+    let mut actions = String::new();
+    if let Some(list) = &my_list {
+        actions.push_str(&format!("<a class=\"button primary\" href=\"/l/{}\">{}</a>", path_url(list), esc(&t("web.back_to_my_list"))));
+    }
+    // « Inviter… » : sa liste devient partagée avec les personnes choisies ; sur une liste
+    // déjà partagée, change avec qui (personne qui l'a partagée, gestionnaire).
+    let mut shared_line = String::new();
+    let audience = if a.shared && !tg.mine { st.shares.read().map(|s| s.audience(&tg.rel)).unwrap_or_default() } else { Default::default() };
+    if a.shared && !tg.mine {
+        shared_line = format!("<p class=\"shared-with\">{}</p>", esc(&audience_text(&st, &audience)));
+    }
+    let can_invite = (tg.mine && a.publish && (source.is_some() || !creatable_folders(&st, &who).is_empty())) || (a.shared && a.edit_audience);
+    if can_invite {
+        actions.push_str(&invite_form(&st, &who, &url, &csrf, &audience, tg.mine && source.is_none()));
+    }
+    if let Some(src) = &source {
+        let s_target = Target { store: st.store.clone(), rel: src.clone(), mine: false };
+        if access(&st, &who, &s_target).view {
+            actions.push_str(&format!("<a class=\"button\" href=\"/l/{}?view=template\">{}</a>", path_url(src), esc(&t("web.view_template"))));
+        }
+    }
+    if a.unshare {
+        actions.push_str(&action_form("/api/unshare", &csrf, &url, "", &t("web.unshare"), ""));
+    }
+    if a.edit_template {
+        actions.push_str(&format!("<a class=\"button\" href=\"/e/{}\">{}</a>", path_url(&url), esc(&t("web.edit_template"))));
+    }
+    // Exporter : Markdown (fichier) ou rapport HTML (à imprimer ou enregistrer en PDF).
+    actions.push_str(&format!(
+        "<details class=\"export\"><summary class=\"button\">{title}</summary><a class=\"button\" href=\"/x/{href}?format=md\">{md}</a> <a class=\"button\" href=\"/x/{href}?format=html\" target=\"_blank\" rel=\"noopener\">{html}</a></details>",
+        title = esc(&t("web.export")),
+        href = path_url(&url),
+        md = esc(&t("export.markdown")),
+        html = esc(&t("export.html")),
+    ));
+    if can_rename {
+        let field = format!("<input name=\"name\" required maxlength=\"120\" value=\"{}\" aria-label=\"{}\">", esc(&display), esc(&t("web.rename")));
+        actions.push_str(&format!("<details class=\"rename\" id=\"rename\"><summary class=\"button\">{}</summary>{}</details>", esc(&t("web.rename")), action_form("/api/rename", &csrf, &url, &field, &t("web.rename_save"), "")));
+    }
+    // Supprimer : sa liste ; une liste partagée (propriétaire ou « Gérer ») ; un modèle (« Gérer »).
+    let manage = !tg.mine && perms(&st, &who, &tg.rel).allows(Right::Manage);
+    let can_remove = tg.mine || (a.shared && (owner.eq_ignore_ascii_case(&who) || manage)) || (!a.shared && manage);
+    if can_remove {
+        let warn = if tg.mine { "web.remove_mine" } else if a.shared { "web.remove_shared" } else { "web.remove_template" };
+        actions.push_str(&danger_form(&st, "/api/remove", &csrf, &url, &t(warn)).replacen("<details class=\"danger-zone\">", "<details class=\"danger-zone\" id=\"remove\">", 1));
+    }
+    // Se retirer d'un partage : double validation (ouvrir, cocher « je confirme », valider).
+    if list_rights(&st, &who, &url).leave {
+        actions.push_str(&format!(
+            "<details class=\"danger-zone\" id=\"leave\"><summary class=\"button danger\">{open}</summary><form method=\"post\" action=\"/api/leave\">\
+             <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><input type=\"hidden\" name=\"path\" value=\"{path}\"><p>{warning}</p>\
+             <label class=\"confirm\"><input type=\"checkbox\" name=\"confirm\" value=\"1\" required> {check}</label> <button class=\"danger\" type=\"submit\">{confirm}</button></form></details>",
+            open = esc(&t("web.leave")),
+            csrf = esc(&csrf),
+            path = esc(&url),
+            warning = esc(&t("web.leave_warning")),
+            check = esc(&t("web.leave_check")),
+            confirm = esc(&t("web.leave_confirm")),
+        ));
+    }
+    let owner_line = if owner.is_empty() { String::new() } else { format!("<p class=\"muted\">{}</p>", esc(&t("web.owner").replace("{name}", &owner))) };
+    let name_line = if tg.mine || a.shared { format!("<p class=\"list-name\"><strong>{}</strong></p>", esc(&display)) } else { String::new() };
+    let from_line = match (&source, tg.mine) {
+        (Some(src), true) => format!("<p class=\"muted from\">{}</p>", esc(&t("web.from_template").replace("{name}", &stem_of(src)))),
+        _ => String::new(),
+    };
+    // Modèle rempli pour la première fois : la checklist de travail créée est proposée au
+    // renommage (formulaire montré par la page à la création, voir app.js).
+    let rename_new = if auto_copy {
+        format!(
+            "<form id=\"rename-new\" class=\"rename-new card\" hidden><p><strong>{title}</strong></p><p class=\"muted\">{text}</p>\
+             <input name=\"name\" required maxlength=\"120\" aria-label=\"{title}\"> <button type=\"submit\">{save}</button> <button type=\"button\" class=\"quiet\" data-keep>{keep}</button></form>",
+            title = esc(&t("web.rename_new_title")),
+            text = esc(&t("web.rename_new_text")),
+            save = esc(&t("web.rename_save")),
+            keep = esc(&t("web.rename_new_keep")),
+        )
+    } else {
+        String::new()
+    };
+    let dir = tg.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let mut body = format!(
+        "{crumbs}<div class=\"listhead\" data-path=\"{p}\" data-version=\"{version}\" data-fill=\"{fill}\" data-copy=\"{auto_copy}\" data-copied=\"{copied}\" data-badge=\"{badge_mine}\" \
+         data-msg-offline=\"{m_off}\" data-msg-session=\"{m_session}\" data-msg-refused=\"{m_refused}\" data-msg-error=\"{m_error}\" \
+         data-msg-locked=\"{m_locked}\" data-msg-denied=\"{m_denied}\" data-msg-missing=\"{m_missing}\" data-msg-full=\"{m_full}\" data-msg-changed=\"{m_changed}\" \
+         data-msg-saving=\"{m_saving}\" data-msg-saved=\"{m_saved}\" data-msg-unsaved=\"{m_unsaved}\" data-msg-retry=\"{m_retry}\" \
+         data-msg-pending=\"{m_pending}\" data-msg-conflict=\"{m_conflict}\" data-msg-conflict-by=\"{m_conflict_by}\" data-msg-synced=\"{m_synced}\" \
+         data-state-names=\"{state_names}\" data-note-word=\"{note_word}\">{name_line}{badge}{from_line}{owner_line}<p class=\"muted explain\">{explain}</p>{shared_line}{prog}<p class=\"save-state\" id=\"save-state\" aria-live=\"polite\"></p><div class=\"actions\">{actions}</div>{rename_new}</div>\
+         <div id=\"status\" class=\"status\" role=\"status\" aria-live=\"polite\" hidden></div><div class=\"doc\">",
+        m_off = esc(&t("web.msg_offline")),
+        m_session = esc(&t("web.msg_session")),
+        m_refused = esc(&t("web.msg_refused")),
+        m_error = esc(&t("web.msg_error")),
+        m_locked = esc(&t("web.msg_locked")),
+        m_denied = esc(&t("web.msg_denied")),
+        m_missing = esc(&t("web.msg_missing")),
+        m_full = esc(&t("web.msg_full")),
+        m_changed = esc(&t("web.msg_changed")),
+        m_saving = esc(&t("web.msg_saving")),
+        m_saved = esc(&t("web.msg_saved")),
+        m_unsaved = esc(&t("web.msg_unsaved")),
+        m_retry = esc(&t("web.msg_retry")),
+        m_pending = esc(&t("web.msg_pending")),
+        m_conflict = esc(&t("web.msg_conflict")),
+        m_conflict_by = esc(&t("web.msg_conflict_by")),
+        m_synced = esc(&t("web.msg_synced")),
+        // Noms des états pour l'historique ajouté en direct (« todo=À faire|done=Validé… »).
+        state_names = esc(&["todo", "progress", "done", "cancel", "ok", "nok"].iter().map(|n| format!("{n}={}", t(state_key_of(n)))).collect::<Vec<_>>().join("|")),
+        note_word = esc(&t("web.history_note")),
+        crumbs = breadcrumb(&st, dir, tg.mine),
+        p = esc(&url),
+        fill = editable,
+        copied = esc(&t("web.explain_copied")),
+        badge_mine = esc(&t("web.badge_mine")),
+        badge = badge(&**t, tg.mine, a.shared),
+        explain = esc(&t(explain)),
+        prog = progress_html(Some((done, total, bad)), &**t),
+    );
+    for (i, line) in doc.lines.iter().enumerate() {
+        match &line.kind {
+            LineKind::Heading { level, text, .. } => body.push_str(&format!("<h{l}>{}</h{l}>", esc(text), l = (*level).clamp(1, 6))),
+            LineKind::Item(it) => {
+                let state = it.kind.state(&it.note);
+                let kind = match it.kind {
+                    ItemKind::Task(_) => "task",
+                    ItemKind::Choice(_) => "choice",
+                    ItemKind::Field => "field",
+                };
+                let control = if it.kind == ItemKind::Field {
+                    String::new()
+                } else {
+                    format!("<button class=\"box {kind}\" data-state=\"{s}\" title=\"{title}\"{dis}></button>", s = state_name(state), title = esc(&t(state.key())), dis = if editable { "" } else { " disabled" })
+                };
+                body.push_str(&format!(
+                    "<div class=\"item {kind}\" data-line=\"{i}\" data-state=\"{s}\">{control}<span class=\"label\">{label}</span>\
+                     <input class=\"note\" value=\"{note}\" maxlength=\"2000\" placeholder=\"{ph}\"{ro}></div>",
+                    s = state_name(state),
+                    label = esc(&it.label),
+                    note = esc(&it.note),
+                    ph = esc(&t(if it.kind == ItemKind::Field { "list.field_hint" } else { "list.note_hint" })),
+                    ro = if editable { "" } else { " readonly" },
+                ));
+            }
+            LineKind::Text => body.push_str(&format!("<p>{}</p>", esc(line.raw.trim()))),
+            LineKind::TableRow | LineKind::Code => body.push_str(&format!("<pre>{}</pre>", esc(&line.raw))),
+            LineKind::Rule => body.push_str("<hr>"),
+            LineKind::Blank => {}
+        }
+    }
+    body.push_str("</div>");
+    if !tg.mine && a.shared {
+        body.push_str(&access_panel(&st, &who, &tg.rel, a.edit_audience, &csrf));
+        body.push_str(&history_html(&st, &tg.rel));
+    }
+    let title = doc.title().unwrap_or(&tg.rel).to_string();
+    Html(page(&st, &title, &who, &body, Some(&csrf))).into_response()
+}
+
+// ─── Importer, exporter ───────────────────────────────────────────────────────
+
+/// Taille maximale d'une checklist importée (Markdown).
+const IMPORT_MAX: usize = 200_000;
+
+/// « Importer un fichier » : le fichier est lu dans le navigateur (app.js) et envoyé comme
+/// texte ; le serveur le vérifie puis crée le modèle (ou la liste).
+fn import_form(st: &AppState, csrf: &str, parent: &str, mine: bool) -> String {
+    let t = &st.t;
+    format!(
+        "<details class=\"import\"><summary class=\"button\">{title}</summary><form method=\"post\" action=\"/api/import\" class=\"inline import-form\" data-drop=\"{drop}\" data-done=\"{done}\" data-failed=\"{failed}\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><input type=\"hidden\" name=\"parent\" value=\"{parent}\"><textarea name=\"text\" hidden></textarea>\
+         <p class=\"muted\">{help}</p><input type=\"file\" class=\"import-file\" accept=\".md,.markdown,.txt,text/markdown,text/plain\" required><input name=\"name\" required maxlength=\"120\" placeholder=\"{name_ph}\"><button class=\"primary\" type=\"submit\">{save}</button></form></details>",
+        title = esc(&t(if mine { "web.import_list" } else { "web.import_template" })),
+        csrf = esc(csrf),
+        parent = esc(parent),
+        help = esc(&t("web.import_help")),
+        name_ph = esc(&t(if mine { "web.list_name" } else { "web.template_name" })),
+        save = esc(&t("web.import")),
+        drop = esc(&t(if mine { "web.drop_import_mine" } else { "web.drop_import" })),
+        done = esc(&t("web.import_done")),
+        failed = esc(&t("web.import_failed")),
+    )
+}
+
+async fn api_import(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, form_value(&form, "parent").unwrap_or("")) else { return forbidden(&st) };
+    if !csrf_ok(&csrf, form_value(&form, "csrf").unwrap_or("")) || !(tg.mine || access(&st, &who, &tg).create) {
+        return forbidden(&st);
+    }
+    let text = form_value(&form, "text").unwrap_or("");
+    let name = form_value(&form, "name").unwrap_or("").trim().trim_end_matches(".md").to_string();
+    // Texte seulement, taille bornée ; il est relu par le lecteur Markdown (jamais interprété).
+    if text.trim().is_empty() || text.len() > IMPORT_MAX || text.contains('\0') || name.is_empty() {
+        return forbidden(&st);
+    }
+    match tg.store.create_list(&tg.rel, &name, text) {
+        Ok(path) => {
+            log::info!("{who} a importé {path}");
+            let url = if tg.mine { format!("~/{path}") } else { path };
+            Redirect::to(&format!("/l/{}", path_url(&url))).into_response()
+        }
+        Err(e) => {
+            log::info!("Import refusé ({e})");
+            forbidden(&st)
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct ExportQuery {
+    #[serde(default)]
+    format: String,
+}
+
+/// Exporter une liste visible : Markdown (téléchargement) ou rapport HTML (texte échappé,
+/// aucun script, lignes « non imprimées » retirées).
+async fn export_list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(path): UrlPath<String>, Query(q): Query<ExportQuery>) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, &path) else { return forbidden(&st) };
+    if !access(&st, &who, &tg).view {
+        return forbidden(&st);
+    }
+    let Some((doc, _)) = tg.store.read(&tg.rel) else { return forbidden(&st) };
+    let name = if tg.mine { copies_of(&st, &who).display_name(&tg.rel) } else { st.shares.read().map(|s| shared_name(&s, &tg.rel)).unwrap_or_else(|_| stem_of(&tg.rel)) };
+    let t = &st.t;
+    if q.format == "md" {
+        let text = crate::markdown::write(&doc);
+        let file = format!("{}.md", name.replace(['"', '\\', '/', '\r', '\n'], "_"));
+        return ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\""))], text).into_response();
+    }
+    let state = |s: State| t(s.key());
+    let generated = t("export.generated").replace("{app}", "Rusty Checklist").replace("{date}", &format_date(now_secs()));
+    let html = crate::export::render(&doc, crate::export::Format::Html, &crate::export::Labels { state: &state, generated });
+    // Rapport autonome : ses propres styles en ligne, aucun script (politique stricte).
+    let mut res = Html(html).into_response();
+    res.headers_mut().insert("content-security-policy", HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; img-src data:"));
+    res
+}
+
+// ─── Édition d'un modèle ──────────────────────────────────────────────────────
+
+/// Éditeur web d'un modèle : son Markdown, coloré par `app.js` (calque derrière la zone de
+/// texte), enregistré par le serveur seulement si le modèle n'a pas changé entre-temps.
+async fn template_editor(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(path): UrlPath<String>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, &path).filter(|tg| !tg.mine) else { return forbidden(&st) };
+    if !access(&st, &who, &tg).edit_template {
+        return forbidden(&st);
+    }
+    let Some(text) = tg.store.read_text(&tg.rel) else { return forbidden(&st) };
+    Html(page(&st, &tg.rel, &who, &editor_html(&st, &tg.rel, &text, &csrf, None), Some(&csrf))).into_response()
+}
+
+/// Boutons d'insertion de l'éditeur : (clé de langue, texte inséré, en début de ligne, recul du
+/// curseur depuis la fin) — comme le mode Texte du programme.
+const EDITOR_SNIPPETS: [(&str, &str, bool, usize); 7] = [
+    ("editor.type_title", "# ", true, 0),
+    ("editor.type_section", "## ", true, 0),
+    ("editor.type_task", "- [ ] ", true, 0),
+    ("editor.type_choice", "- ( ) ", true, 0),
+    ("editor.type_field", "-  {}", true, 3),
+    ("editor.snippet_note", " {}", false, 1),
+    ("editor.snippet_noprint", " <!-- noprint -->", false, 0),
+];
+
+fn editor_tools(st: &AppState) -> String {
+    EDITOR_SNIPPETS
+        .iter()
+        .map(|(key, text, line, back)| format!("<button type=\"button\" class=\"md-insert\" data-text=\"{}\" data-line=\"{line}\" data-back=\"{back}\">{}</button>", esc(text), esc(&(st.t)(key))))
+        .collect()
+}
+
+fn editor_html(st: &AppState, rel: &str, text: &str, csrf: &str, message: Option<&str>) -> String {
+    let t = &st.t;
+    let dir = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let msg = message.map(|m| format!("<div class=\"status conflict\" role=\"alert\">{}</div>", esc(m))).unwrap_or_default();
+    format!(
+        "{crumbs}<h1>{title}</h1><p class=\"muted\">{help}</p>{msg}\
+         <form method=\"post\" action=\"/api/template\" class=\"editor\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><input type=\"hidden\" name=\"path\" value=\"{path}\"><input type=\"hidden\" name=\"base\" value=\"{base}\">\
+         <div class=\"md-tools\">{tools}</div><div class=\"md-edit\"><pre class=\"md-layer\" aria-hidden=\"true\"></pre><textarea name=\"text\" class=\"md-text\" spellcheck=\"false\" maxlength=\"200000\">{text}</textarea></div>\
+         <details class=\"history\"><summary>{syntax_title}</summary><pre>{syntax}</pre></details>\
+         <div class=\"actions\"><button class=\"primary\" type=\"submit\">{save}</button><a class=\"button\" href=\"/l/{url}\">{cancel}</a></div></form>",
+        crumbs = breadcrumb(st, dir, false),
+        tools = editor_tools(st),
+        title = esc(&t("web.edit_template_title").replace("{name}", rel.rsplit('/').next().unwrap_or(rel))),
+        help = esc(&t("web.edit_template_help")),
+        csrf = esc(csrf),
+        path = esc(rel),
+        base = esc(&super::store::content_hash(text)),
+        text = esc(text),
+        syntax_title = esc(&t("web.syntax")),
+        syntax = esc("# Titre\n## Section\n- [ ] Tâche   ([En cours] [Validé] [Annulé])\n- ( ) Choix OK / Pas OK   ((OK) (Pas OK))\n- Champ {}\n- [ ] Tâche {note}\n- [ ] Ligne non imprimée <!-- noprint -->\n---   (séparateur)"),
+        save = esc(&t("web.save_template")),
+        url = path_url(rel),
+        cancel = esc(&t("web.cancel")),
+    )
+}
+
+/// Enregistrer un modèle édité : droit vérifié, puis remplacement seulement si personne ne
+/// l'a changé depuis l'ouverture de l'éditeur (sinon l'éditeur revient avec le texte saisi).
+async fn api_template(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, form_value(&form, "path").unwrap_or("")).filter(|tg| !tg.mine) else { return forbidden(&st) };
+    if !csrf_ok(&csrf, form_value(&form, "csrf").unwrap_or("")) || !access(&st, &who, &tg).edit_template {
+        return forbidden(&st);
+    }
+    let text = form_value(&form, "text").unwrap_or("");
+    let base = form_value(&form, "base").unwrap_or("");
+    match tg.store.replace_text(&tg.rel, base, text) {
+        super::store::ReplaceOutcome::Saved => {
+            log::info!("{who} a modifié le modèle {}", tg.rel);
+            Redirect::to(&format!("/l/{}", path_url(&tg.rel))).into_response()
+        }
+        super::store::ReplaceOutcome::Conflict => {
+            // Le texte saisi n'est pas perdu : l'éditeur revient avec, sur la version actuelle.
+            let current = tg.store.read_text(&tg.rel).unwrap_or_default();
+            let mut body = editor_html(&st, &tg.rel, text, &csrf, Some(&(st.t)("web.template_conflict")));
+            body = body.replace(&format!("name=\"base\" value=\"{}\"", esc(&super::store::content_hash(text))), &format!("name=\"base\" value=\"{}\"", esc(&super::store::content_hash(&current))));
+            (StatusCode::CONFLICT, Html(page(&st, &tg.rel, &who, &body, Some(&csrf)))).into_response()
+        }
+        super::store::ReplaceOutcome::Failed(e) => {
+            log::warn!("Modèle non enregistré : {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, Html(page(&st, &tg.rel, &who, &format!("<p class=\"msg\">{}</p>", esc(&(st.t)("web.msg_error"))), Some(&csrf)))).into_response()
+        }
+    }
+}
+
+// ─── API ──────────────────────────────────────────────────────────────────────
+
+/// Le jeton anti-CSRF envoyé (en-tête `X-CSRF` ou champ de formulaire) est-il le bon ?
+fn csrf_ok(expected: &str, given: &str) -> bool {
+    !given.is_empty() && rusty_server::auth::constant_eq(expected, given)
+}
+
+#[derive(Deserialize)]
+struct EditRequest {
+    path: String,
+    line: usize,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    /// Valeurs vues par la personne avant sa modification (protection des conflits).
+    #[serde(default)]
+    expect_state: Option<String>,
+    #[serde(default)]
+    expect_note: Option<String>,
+}
+
+async fn api_edit(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Json(req): Json<EditRequest>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let given = headers.get("x-csrf").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !csrf_ok(&csrf, given) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(tg) = target(&st, &who, &req.path) else { return StatusCode::FORBIDDEN.into_response() };
+    let a = access(&st, &who, &tg);
+    // Modèle qu'on peut utiliser sans pouvoir le changer : la modification va dans une copie
+    // personnelle créée à l'instant (l'original reste intact).
+    let (tg, moved) = if a.fill {
+        (tg, None)
+    } else if a.copy && tg.store.read(&tg.rel).is_some_and(|(d, _)| d.item(req.line).is_some()) {
+        let Some(path) = make_copy(&st, &who, &tg) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+        let url = format!("~/{path}");
+        let Some(copy) = target(&st, &who, &url) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+        (copy, Some(url))
+    } else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Some((doc, _)) = tg.store.read(&tg.rel) else { return save_error(StatusCode::NOT_FOUND, "missing") };
+    let Some(item) = doc.item(req.line) else { return save_error(StatusCode::CONFLICT, "changed") };
+    let state_of = |name: Option<&str>| match name {
+        Some(s) => parse_state(item.kind, s).map(Some).ok_or(()),
+        None => Ok(None),
+    };
+    let (Ok(kind), Ok(expect_kind)) = (state_of(req.state.as_deref()), state_of(req.expect_state.as_deref())) else { return StatusCode::BAD_REQUEST.into_response() };
+    // Copie toute neuve : elle vaut le modèle, l'attente reste valable.
+    let expect = Expect { kind: expect_kind, note: req.expect_note.clone() };
+    match tg.store.edit(&tg.rel, req.line, kind, req.note.clone(), &expect) {
+        EditOutcome::Saved { version, before, after } => {
+            let at = now_secs();
+            let (from_state, to_state) = (state_name(before.kind.state(&before.note)), state_name(after.kind.state(&after.note)));
+            // Historique des listes partagées : seulement les vraies modifications.
+            if !tg.mine && before != after {
+                let entry = super::history::Entry { at, by: who.clone(), line: req.line, label: after.label.clone(), from_state: from_state.into(), to_state: to_state.into(), from_note: before.note.clone(), to_note: after.note.clone() };
+                if let Err(e) = st.history.append(&tg.rel, &entry) {
+                    log::warn!("Historique non enregistré : {e}");
+                }
+            }
+            // Nouvelle checklist de travail : son nom, pour proposer de la renommer.
+            let moved_name = moved.as_ref().map(|_| copies_of(&st, &who).display_name(&tg.rel));
+            let change = Change { key: tg.key(&who), path: tg.url_path(), line: req.line, state: to_state.into(), note: after.note.clone(), version, by: who, label: after.label, at, moved, moved_name };
+            let _ = st.changes.send(change.clone());
+            Json(change).into_response()
+        }
+        EditOutcome::Conflict(now) => {
+            // Quelqu'un est passé avant : sa modification est gardée, la page reçoit la valeur actuelle.
+            let by = if tg.mine { String::new() } else { st.history.last_for_line(&tg.rel, req.line).map(|e| e.by).unwrap_or_default() };
+            let body = serde_json::json!({ "error": "conflict", "line": req.line, "state": state_name(now.kind.state(&now.note)), "note": now.note, "by": by });
+            (StatusCode::CONFLICT, Json(body)).into_response()
+        }
+        EditOutcome::NotAnItem => save_error(StatusCode::CONFLICT, "changed"),
+        EditOutcome::Failed(why, e) => {
+            log::warn!("Modification non enregistrée ({}) : {e}", why.key());
+            let status = match why {
+                crate::document::SaveFailure::Missing => StatusCode::NOT_FOUND,
+                crate::document::SaveFailure::Locked => StatusCode::LOCKED,
+                crate::document::SaveFailure::Full => StatusCode::INSUFFICIENT_STORAGE,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            save_error(status, why.key())
+        }
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Nom d'état (`todo`…) → clé de langue de l'état.
+fn state_key_of(name: &str) -> &'static str {
+    match name {
+        "progress" => State::Progress.key(),
+        "done" => State::Done.key(),
+        "cancel" => State::Cancel.key(),
+        "ok" => State::Ok.key(),
+        "nok" => State::Nok.key(),
+        _ => State::Todo.key(),
+    }
+}
+
+/// Historique d'une liste partagée (les plus récentes d'abord), repliable.
+fn history_html(st: &AppState, rel: &str) -> String {
+    let t = &st.t;
+    let entries = st.history.recent(rel, 200);
+    let mut rows = String::new();
+    for e in &entries {
+        rows.push_str(&history_row(&**t, e));
+    }
+    if rows.is_empty() {
+        rows = format!("<li class=\"muted empty\">{}</li>", esc(&t("web.history_empty")));
+    }
+    format!(
+        "<details class=\"history\" id=\"history\"><summary>{title}</summary><ol>{rows}</ol></details>",
+        title = esc(&t("web.history")),
+    )
+}
+
+/// Une ligne de l'historique : heure, compte, ligne, avant → après.
+fn history_row(t: &dyn Fn(&str) -> String, e: &super::history::Entry) -> String {
+    let mut what = Vec::new();
+    if e.from_state != e.to_state {
+        what.push(format!("{} → {}", esc(&t(state_key_of(&e.from_state))), esc(&t(state_key_of(&e.to_state)))));
+    }
+    if e.from_note != e.to_note {
+        what.push(format!("{} « {} » → « {} »", esc(&t("web.history_note")), esc(&e.from_note), esc(&e.to_note)));
+    }
+    format!(
+        "<li><time>{when}</time> <strong>{by}</strong> · <span class=\"label\">{label}</span> · {what}</li>",
+        when = esc(&format_date(e.at)),
+        by = esc(&e.by),
+        label = esc(&e.label),
+        what = what.join(" · "),
+    )
+}
+
+/// Réponse d'échec d'un enregistrement : la raison (clé courte) est lue par la page, qui
+/// l'affiche en clair.
+fn save_error(status: StatusCode, reason: &str) -> Response {
+    (status, Json(serde_json::json!({ "error": reason }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct CreateForm {
+    csrf: String,
+    parent: String,
+    name: String,
+}
+
+async fn api_mkdir(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<CreateForm>) -> Response {
+    create(&st, &headers, f, true)
+}
+
+async fn api_mklist(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<CreateForm>) -> Response {
+    create(&st, &headers, f, false)
+}
+
+fn create(st: &AppState, headers: &HeaderMap, f: CreateForm, dir: bool) -> Response {
+    let Some((who, csrf)) = session(st, headers) else { return to_login() };
+    let Some(tg) = target(st, &who, &f.parent) else { return forbidden(st) };
+    if !csrf_ok(&csrf, &f.csrf) || !access(st, &who, &tg).create {
+        return forbidden(st);
+    }
+    let name = f.name.trim();
+    let result = if dir {
+        tg.store.create_dir(&tg.rel, name)
+    } else {
+        // Nouvelle liste : titre = nom saisi (échappé à la lecture, jamais interprété).
+        tg.store.create_list(&tg.rel, name, &format!("# {}\n\n- [ ] \n", name.replace(['\r', '\n'], " ")))
+    };
+    match result {
+        Ok(path) => {
+            log::info!("{who} a créé {path}");
+            let url = if tg.mine { format!("~/{path}") } else { path };
+            // Nouveau modèle (arborescence partagée) : son éditeur s'ouvre tout de suite.
+            let page = if dir { "f" } else if tg.mine { "l" } else { "e" };
+            Redirect::to(&format!("/{page}/{}", path_url(&url))).into_response()
+        }
+        Err(e) => {
+            log::info!("Création refusée ({e})");
+            forbidden(st)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PathForm {
+    csrf: String,
+    path: String,
+}
+
+/// Utiliser un modèle (ou une liste partagée) : copie dans l'espace personnel, original intact.
+async fn api_use(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<PathForm>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, &f.path) else { return forbidden(&st) };
+    if !csrf_ok(&csrf, &f.csrf) || !access(&st, &who, &tg).copy {
+        return forbidden(&st);
+    }
+    match make_copy(&st, &who, &tg) {
+        Some(path) => Redirect::to(&format!("/l/{}", path_url(&format!("~/{path}")))).into_response(),
+        None => forbidden(&st),
+    }
+}
+
+/// Copie d'une liste dans l'espace personnel (nom libre) ; chemin de la copie dans cet espace.
+///
+/// **Une seule copie par modèle et par compte** : si elle existe déjà, c'est elle qui est
+/// rendue. Une nouvelle copie est rangée sous un identifiant unique jamais affiché.
+fn make_copy(st: &AppState, who: &str, tg: &Target) -> Option<String> {
+    let mine = personal_store(st, who)?;
+    let dir = personal_dir(st, who);
+    // Un seul écrivain de l'index à la fois (deux onglets qui copient le même modèle).
+    let _guard = st.copies_lock.lock().ok()?;
+    let mut copies = super::copies::Copies::load(&dir);
+    if let Some(existing) = copies.of_source(&dir, &tg.rel) {
+        return Some(existing);
+    }
+    let text = tg.store.read_text(&tg.rel)?;
+    let file = super::copies::new_copy_file();
+    match mine.create_list("", &file, &text) {
+        Ok(path) => {
+            let template = tg.rel.rsplit('/').next().unwrap_or("liste").trim_end_matches(".md").to_string();
+            let name = working_name(&template, &chrono::Local::now().format("%Y-%m-%d").to_string());
+            copies.add(&path, super::copies::CopyInfo { source: tg.rel.clone(), name, shared: None });
+            if let Err(e) = copies.save(&dir) {
+                log::warn!("Index des copies non enregistré : {e}");
+            }
+            log::info!("{who} utilise le modèle {}", tg.rel);
+            Some(path)
+        }
+        Err(e) => {
+            log::warn!("Copie impossible : {e}");
+            None
+        }
+    }
+}
+
+
+/// Refaire un modèle d'une liste partagée (droit « Modifier les modèles »).
+async fn api_unshare(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<PathForm>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, &f.path).filter(|tg| !tg.mine) else { return forbidden(&st) };
+    if !csrf_ok(&csrf, &f.csrf) || !access(&st, &who, &tg).unshare {
+        return forbidden(&st);
+    }
+    mark_shared(&st, &tg.rel, false);
+    log::info!("{who} : {} redevenue modèle", tg.rel);
+    Redirect::to(&format!("/l/{}", path_url(&tg.rel))).into_response()
+}
+
+
+
+/// Comment un compte accède à une liste partagée.
+#[derive(Clone, Debug, PartialEq)]
+enum Via {
+    Owner,
+    Admin,
+    Named,
+    Group(String),
+    /// Droit sur le dossier (liste partagée avec tout le dossier).
+    Folder,
+}
+
+/// Comptes qui voient une liste partagée : (compte, peut remplir, d'où vient l'accès).
+fn who_has_access(st: &AppState, rel: &str) -> Vec<(String, bool, Via)> {
+    let (accounts, audience) = match (st.accounts.read(), st.shares.read()) {
+        (Ok(a), Ok(s)) => (a.clone(), s.audience(rel)),
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for acc in &accounts.accounts {
+        let a = access(st, &acc.name, &Target { store: st.store.clone(), rel: rel.to_string(), mine: false });
+        if !a.view {
+            continue;
+        }
+        let groups = accounts.group_names_of(&acc.name);
+        let via = if audience.owner.eq_ignore_ascii_case(&acc.name) {
+            Via::Owner
+        } else if audience.accounts.iter().any(|n| n.eq_ignore_ascii_case(&acc.name)) {
+            Via::Named
+        } else if let Some(g) = audience.groups.iter().find(|g| groups.iter().any(|x| x.eq_ignore_ascii_case(g))) {
+            Via::Group(g.clone())
+        } else if !audience.restricted() && !accounts.explicit_perms(&acc.name, rel).is_empty() {
+            Via::Folder
+        } else {
+            Via::Admin
+        };
+        // Un administrateur qui n'a accès que par son rôle n'est pas montré : seulement les
+        // accès donnés explicitement (invitation, groupe invité, droit sur le dossier).
+        if via != Via::Admin {
+            out.push((acc.name.clone(), a.fill, via));
+        }
+    }
+    out
+}
+
+/// Panneau « Qui a accès » d'une liste partagée ; boutons « Retirer » pour qui règle le partage.
+fn access_panel(st: &AppState, who: &str, rel: &str, can_edit: bool, csrf: &str) -> String {
+    let t = &st.t;
+    let audience = st.shares.read().map(|s| s.audience(rel)).unwrap_or_default();
+    let mut rows = String::new();
+    for (name, fill, via) in who_has_access(st, rel) {
+        let level = t(if fill { "web.access_fill" } else { "web.access_view" });
+        let from = match &via {
+            Via::Owner => t("web.via_owner_role"),
+            Via::Admin => t("web.via_admin"),
+            Via::Named => t("web.via_named"),
+            Via::Group(g) => t("web.via_group").replace("{group}", g),
+            Via::Folder => t("web.via_folder"),
+        };
+        // Retirer : pas la personne qui a partagé, ni un administrateur, ni soi-même via un groupe.
+        let removable = can_edit && matches!(via, Via::Named | Via::Folder) && !name.eq_ignore_ascii_case(who);
+        let button = if removable { action_form("/api/revoke", csrf, rel, &format!("<input type=\"hidden\" name=\"account\" value=\"{}\">", esc(&name)), &t("web.revoke"), "danger") } else { String::new() };
+        rows.push_str(&format!("<li><strong>{}</strong> · {} <span class=\"muted\">({})</span>{button}</li>", esc(&name), esc(&level), esc(&from)));
+    }
+    // Groupes nommés dans le partage : retirables d'un coup.
+    if can_edit {
+        for g in &audience.groups {
+            let button = action_form("/api/revoke", csrf, rel, &format!("<input type=\"hidden\" name=\"group\" value=\"{}\">", esc(g)), &t("web.revoke"), "danger");
+            rows.push_str(&format!("<li><strong>{}</strong> <span class=\"muted\">({})</span>{button}</li>", esc(&t("web.group_named").replace("{group}", g)), esc(&t("web.via_named"))));
+        }
+    }
+    format!("<details class=\"history access\" id=\"access\"><summary>{}</summary><ol>{rows}</ol></details>", esc(&t("web.who_has_access")))
+}
+
+/// Retirer l'accès d'un compte ou d'un groupe à une liste partagée. Une liste partagée avec
+/// tout le dossier devient alors partagée avec les personnes qui y ont accès, moins celle-là.
+async fn api_revoke(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, form_value(&form, "path").unwrap_or("")).filter(|tg| !tg.mine) else { return forbidden(&st) };
+    if !csrf_ok(&csrf, form_value(&form, "csrf").unwrap_or("")) || !access(&st, &who, &tg).edit_audience {
+        return forbidden(&st);
+    }
+    let mut audience = st.shares.read().map(|s| s.audience(&tg.rel)).unwrap_or_default();
+    if audience.owner.is_empty() {
+        audience.owner = who.clone();
+    }
+    if let Some(account) = form_value(&form, "account") {
+        if account.eq_ignore_ascii_case(&audience.owner) {
+            return forbidden(&st);
+        }
+        if !audience.restricted() {
+            // Tout le dossier → les personnes qui y ont accès (sauf administrateurs, toujours là).
+            audience.accounts = who_has_access(&st, &tg.rel).into_iter().filter(|(_, fill, via)| *fill && *via == Via::Folder).map(|(n, _, _)| n).collect();
+        }
+        audience.accounts.retain(|n| !n.eq_ignore_ascii_case(account));
+        if !audience.restricted() {
+            // Plus personne de nommé : seule la personne qui l'a partagée garde l'accès.
+            audience.accounts.push(audience.owner.clone());
+        }
+    } else if let Some(group) = form_value(&form, "group") {
+        audience.groups.retain(|g| !g.eq_ignore_ascii_case(group));
+        if !audience.restricted() {
+            audience.accounts.push(audience.owner.clone());
+        }
+    } else {
+        return forbidden(&st);
+    }
+    log::info!("{who} : accès retiré sur {}", tg.rel);
+    set_audience(&st, &tg.rel, audience);
+    Redirect::to(&format!("/l/{}#access", path_url(&tg.rel))).into_response()
+}
+
+/// Bouton « Inviter… » : personnes et groupes à cocher (et, pour une liste sans modèle, le
+/// dossier où la partager).
+fn invite_form(st: &AppState, who: &str, url: &str, csrf: &str, current: &super::shares::Audience, choose_folder: bool) -> String {
+    let t = &st.t;
+    let folder = if choose_folder {
+        let options: String = creatable_folders(st, who).iter().map(|d| format!("<option value=\"{}\">{}</option>", esc(d), esc(if d.is_empty() { "/" } else { d }))).collect();
+        format!("<label class=\"muted\">{} <select name=\"folder\">{options}</select></label>", esc(&t("web.share_folder")))
+    } else {
+        String::new()
+    };
+    let picker = audience_picker(st, who, current);
+    format!(
+        "<details class=\"invite\"><summary class=\"button primary\">{title}</summary><form method=\"post\" action=\"/api/invite\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><input type=\"hidden\" name=\"path\" value=\"{path}\">\
+         <p class=\"muted\">{help}</p>{folder}{picker}<button class=\"primary\" type=\"submit\">{save}</button></form></details>",
+        title = esc(&t("web.invite")),
+        csrf = esc(csrf),
+        path = esc(url),
+        help = esc(&t("web.invite_help")),
+        save = esc(&t("web.invite_save")),
+    )
+}
+
+/// « Inviter… ». Sur **sa liste** : elle devient une liste partagée (rangée sous un
+/// identifiant caché dans le dossier de son modèle, ou le dossier choisi) avec les personnes
+/// cochées, et reste « sa » liste pour ce modèle. Sur une **liste partagée** : change avec qui.
+async fn api_invite(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, form_value(&form, "path").unwrap_or("")) else { return forbidden(&st) };
+    if !csrf_ok(&csrf, form_value(&form, "csrf").unwrap_or("")) {
+        return forbidden(&st);
+    }
+    let a = access(&st, &who, &tg);
+    let mut audience = audience_from(&st, &who, &form);
+    if !tg.mine {
+        // Liste déjà partagée : la personne qui l'a partagée, son nom et son modèle restent.
+        if !(a.shared && a.edit_audience) {
+            return forbidden(&st);
+        }
+        let old = st.shares.read().map(|s| s.audience(&tg.rel)).unwrap_or_default();
+        audience.owner = if old.owner.is_empty() { who.clone() } else { old.owner };
+        audience.name = old.name;
+        audience.source = old.source;
+        if !audience.restricted() {
+            audience.accounts.push(audience.owner.clone());
+        }
+        log::info!("{who} : partage de {} changé", tg.rel);
+        set_audience(&st, &tg.rel, audience);
+        return Redirect::to(&format!("/l/{}", path_url(&tg.rel))).into_response();
+    }
+    // Sa liste : personne de coché, rien à partager.
+    if !a.publish || !audience.restricted() {
+        return Redirect::to(&format!("/l/{}", path_url(&tg.url_path()))).into_response();
+    }
+    let copies = copies_of(&st, &who);
+    let info = copies.info(&tg.rel).cloned();
+    let folder = match &info {
+        Some(c) => c.source.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default(),
+        None => match form_value(&form, "folder") {
+            Some(f) if creatable_folders(&st, &who).iter().any(|d| d == f) => f.to_string(),
+            _ => return forbidden(&st),
+        },
+    };
+    let Some(text) = tg.store.read_text(&tg.rel) else { return forbidden(&st) };
+    audience.name = copies.display_name(&tg.rel);
+    audience.source = info.as_ref().map(|c| c.source.clone()).unwrap_or_default();
+    match st.store.create_list(&folder, &super::copies::new_hidden_file("s"), &text) {
+        Ok(path) => {
+            mark_shared(&st, &path, true);
+            set_audience(&st, &path, audience);
+            // La copie personnelle devient la liste partagée : une seule version.
+            {
+                let Ok(_guard) = st.copies_lock.lock() else { return forbidden(&st) };
+                let dir = personal_dir(&st, &who);
+                let mut copies = super::copies::Copies::load(&dir);
+                copies.set_shared(&tg.rel, &path);
+                if let Err(e) = copies.save(&dir) {
+                    log::warn!("Index des copies non enregistré : {e}");
+                }
+            }
+            if let Err(e) = tg.store.delete_list(&tg.rel) {
+                log::warn!("Copie personnelle gardée : {e}");
+            }
+            log::info!("{who} a partagé sa liste ({path})");
+            Redirect::to(&format!("/l/{}", path_url(&path))).into_response()
+        }
+        Err(e) => {
+            log::info!("Partage refusé ({e})");
+            forbidden(&st)
+        }
+    }
+}
+
+/// « Supprimer… » en deux temps : le bouton déplie une confirmation qui dit ce qui part.
+fn danger_form(st: &AppState, action: &str, csrf: &str, path: &str, warning: &str) -> String {
+    let t = &st.t;
+    format!(
+        "<details class=\"danger-zone\"><summary class=\"button danger\">{open}</summary><form method=\"post\" action=\"{action}\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><input type=\"hidden\" name=\"path\" value=\"{path}\"><p>{warning}</p><button class=\"danger\" type=\"submit\">{confirm}</button></form></details>",
+        open = esc(&t("web.remove")),
+        csrf = esc(csrf),
+        path = esc(path),
+        warning = esc(warning),
+        confirm = esc(&t("web.remove_confirm")),
+    )
+}
+
+/// Supprimer une liste ou un dossier : à la corbeille du serveur (un administrateur peut le
+/// récupérer). Sa liste : toujours ; liste partagée : propriétaire ou « Gérer » ; modèle et
+/// dossier : « Gérer ». Les dossiers montés ne se suppriment pas depuis le web.
+async fn api_remove(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, form_value(&form, "path").unwrap_or("")) else { return forbidden(&st) };
+    if !csrf_ok(&csrf, form_value(&form, "csrf").unwrap_or("")) {
+        return forbidden(&st);
+    }
+    let trash = st.data_dir.join("server").join("trash");
+    if tg.mine {
+        let trash = trash.join(format!("u_{}", who.to_lowercase()));
+        if tg.store.move_to_trash(&tg.rel, &trash).is_err() {
+            return forbidden(&st);
+        }
+        forget_copy(&st, &who, &tg.rel);
+        log::info!("{who} a supprimé une de ses listes");
+        return Redirect::to("/f/~").into_response();
+    }
+    let a = access(&st, &who, &tg);
+    let manage = perms(&st, &who, &tg.rel).allows(Right::Manage);
+    let is_dir = tg.store.resolve(&tg.rel).is_some_and(|p| p.is_dir());
+    let owner = st.shares.read().map(|s| s.audience(&tg.rel).owner).unwrap_or_default();
+    let allowed = if is_dir { manage } else if a.shared { owner.eq_ignore_ascii_case(&who) || manage } else { manage };
+    if !allowed || tg.store.move_to_trash(&tg.rel, &trash).is_err() {
+        return forbidden(&st);
+    }
+    // Les partages de ce qui part sont oubliés (la liste, ou tout ce que contenait le dossier).
+    let prefix = format!("{}/", tg.rel);
+    let saved = st.shares.write().map_err(|e| e.to_string()).and_then(|mut s| {
+        s.retain_existing(|p| p != tg.rel && !p.starts_with(&prefix));
+        s.save(&st.data_dir)
+    });
+    if let Err(e) = saved {
+        log::warn!("Partages non enregistrés : {e}");
+    }
+    log::info!("{who} a mis à la corbeille {}", tg.rel);
+    let parent = tg.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    Redirect::to(&format!("/f/{}", path_url(parent))).into_response()
+}
+
+/// Se retirer d'une liste partagée avec des personnes choisies (double validation : la case
+/// « je confirme » doit être cochée). La personne propriétaire et un accès donné par un
+/// groupe ne se quittent pas ainsi. Le partage reste restreint même si l'on était le dernier
+/// nommé (la propriétaire garde la liste) : il ne s'ouvre jamais à tout le dossier.
+async fn api_leave(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let path = form_value(&form, "path").unwrap_or("").to_string();
+    if !csrf_ok(&csrf, form_value(&form, "csrf").unwrap_or("")) || form_value(&form, "confirm") != Some("1") || !list_rights(&st, &who, &path).leave {
+        return forbidden(&st);
+    }
+    let Some(tg) = target(&st, &who, &path) else { return forbidden(&st) };
+    let mut audience = st.shares.read().map(|s| s.audience(&tg.rel)).unwrap_or_default();
+    audience.accounts.retain(|a| !a.eq_ignore_ascii_case(&who));
+    if !audience.restricted() {
+        if audience.owner.is_empty() {
+            return forbidden(&st);
+        }
+        audience.accounts.push(audience.owner.clone());
+    }
+    set_audience(&st, &tg.rel, audience);
+    log::info!("{who} se retire du partage de {}", tg.rel);
+    Redirect::to("/").into_response()
+}
+
+/// Renommer une liste : sa liste (nom affiché, le modèle ne change pas) ou une liste partagée
+/// (sa personne propriétaire ou un gestionnaire). Le nom est échappé à l'affichage.
+async fn api_rename(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, form_value(&form, "path").unwrap_or("")) else { return forbidden(&st) };
+    let name: String = form_value(&form, "name").unwrap_or("").chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(120).collect();
+    if !csrf_ok(&csrf, form_value(&form, "csrf").unwrap_or("")) || name.is_empty() || tg.store.read(&tg.rel).is_none() {
+        return forbidden(&st);
+    }
+    let a = access(&st, &who, &tg);
+    if tg.mine {
+        let Ok(_guard) = st.copies_lock.lock() else { return forbidden(&st) };
+        let dir = personal_dir(&st, &who);
+        let mut copies = super::copies::Copies::load(&dir);
+        copies.set_name(&tg.rel, &name);
+        if let Err(e) = copies.save(&dir) {
+            log::warn!("Nom non enregistré : {e}");
+        }
+    } else if a.shared && a.edit_audience {
+        let mut audience = st.shares.read().map(|s| s.audience(&tg.rel)).unwrap_or_default();
+        audience.name = name;
+        set_audience(&st, &tg.rel, audience);
+    } else {
+        return forbidden(&st);
+    }
+    Redirect::to(&format!("/l/{}", path_url(&tg.url_path()))).into_response()
+}
+
+/// Enregistre avec qui une liste est partagée.
+fn set_audience(st: &AppState, path: &str, audience: super::shares::Audience) {
+    let saved = st.shares.write().map_err(|e| e.to_string()).and_then(|mut s| {
+        s.set_audience(path, audience);
+        s.save(&st.data_dir)
+    });
+    if let Err(e) = saved {
+        log::warn!("Partage non enregistré : {e}");
+    }
+}
+
+/// Marque (ou démarque) une liste partagée et l'enregistre.
+fn mark_shared(st: &AppState, path: &str, shared: bool) {
+    let saved = st.shares.write().map_err(|e| e.to_string()).and_then(|mut s| {
+        s.set(path, shared);
+        s.save(&st.data_dir)
+    });
+    if let Err(e) = saved {
+        log::warn!("Partage non enregistré : {e}");
+    }
+}
+
+/// Supprimer une liste de son espace personnel (jamais de l'arborescence partagée).
+async fn api_delete(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<PathForm>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let Some(tg) = target(&st, &who, &f.path).filter(|tg| tg.mine) else { return forbidden(&st) };
+    let trash = st.data_dir.join("server").join("trash").join(format!("u_{}", who.to_lowercase()));
+    if !csrf_ok(&csrf, &f.csrf) || tg.store.move_to_trash(&tg.rel, &trash).is_err() {
+        return forbidden(&st);
+    }
+    forget_copy(&st, &who, &tg.rel);
+    Redirect::to("/").into_response()
+}
+
+/// Retire une copie de l'index (supprimée, ou partagée et donc déplacée).
+fn forget_copy(st: &AppState, who: &str, rel: &str) {
+    let Ok(_guard) = st.copies_lock.lock() else { return };
+    let dir = personal_dir(st, who);
+    let mut copies = super::copies::Copies::load(&dir);
+    copies.remove(rel);
+    if let Err(e) = copies.save(&dir) {
+        log::warn!("Index des copies non enregistré : {e}");
+    }
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    path: String,
+}
+
+// ─── API du client lourd (JSON, voir `crate::protocol`) ────────────────────────
+//
+// Mêmes sessions, mêmes droits et mêmes contrôles que les pages : le client lit, puis envoie
+// ses modifications à `/api/edit` comme la page web.
+
+/// Session en cours : compte et jeton anti-CSRF (le client s'est connecté par `/login`).
+async fn api_session(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    Json(crate::protocol::SessionInfo { user: who, csrf }).into_response()
+}
+
+#[derive(Deserialize)]
+struct PathQuery {
+    #[serde(default)]
+    path: String,
+}
+
+
+fn remote_entry(st: &AppState, who: &str, c: &Card) -> crate::protocol::RemoteEntry {
+    let r = list_rights(st, who, &c.url);
+    crate::protocol::RemoteEntry {
+        path: c.url.clone(),
+        name: c.name.clone(),
+        is_dir: false,
+        shared: c.state == CardState::Shared,
+        mine: c.url.starts_with('~'),
+        progress: c.progress,
+        state: c.state.key().to_string(),
+        sub: c.sub.clone(),
+        can_rename: r.rename,
+        can_leave: r.leave,
+        can_remove: r.remove,
+    }
+}
+
+// ─── Recherche ────────────────────────────────────────────────────────────────
+
+/// Nombre maximal de résultats montrés.
+const SEARCH_MAX: usize = 50;
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    #[serde(default)]
+    q: String,
+}
+
+/// Checklists du compte qui correspondent à la recherche (voir `crate::search`), les plus
+/// pertinentes d'abord : ses listes, celles partagées avec lui, et les modèles et listes
+/// partagées des dossiers où il a un droit. Jamais une liste qu'il ne peut pas voir.
+fn search_cards(st: &AppState, who: &str, query: &str) -> Vec<Card> {
+    use crate::search::{query_words, score, words, MAX_CONTENT, WEIGHT_CONTENT, WEIGHT_FOLDER, WEIGHT_NAME};
+    let q = query_words(query);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
+    let copies = copies_of(st, who);
+    let mut cards = my_checklists(st, who);
+    for e in st.store.all_lists(&|p| visible(st, who, p)) {
+        if let Some(c) = shared_tree_card(st, who, &copies, &shares, &e.path, e.progress) {
+            cards.push(c);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    cards.retain(|c| seen.insert(c.url.clone()));
+    let mine_label = (st.t)("web.my_lists");
+    let mut found: Vec<(u32, Card)> = cards
+        .into_iter()
+        .filter_map(|mut c| {
+            let tg = target(st, who, &c.url)?;
+            // Dossier montré sous le nom : celui de la liste, ou « Mes listes ».
+            let folder = if tg.mine { mine_label.clone() } else { tg.rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default() };
+            let mut text = tg.store.read_text(&tg.rel).unwrap_or_default();
+            if text.len() > MAX_CONTENT {
+                let mut cut = MAX_CONTENT;
+                while !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                text.truncate(cut);
+            }
+            let (n, f, b) = (words(&c.name), words(&folder), words(&text));
+            let s = score(&q, &[(&n, WEIGHT_NAME), (&f, WEIGHT_FOLDER), (&b, WEIGHT_CONTENT)])?;
+            if c.sub.is_empty() {
+                c.sub = if folder.is_empty() { "/".into() } else { folder };
+            }
+            Some((s, c))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
+    found.into_iter().take(SEARCH_MAX).map(|(_, c)| c).collect()
+}
+
+/// Page de résultats : la recherche reprise dans un grand champ, puis les cartes.
+async fn search_page(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<SearchQuery>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let t = &st.t;
+    let query: String = q.q.chars().take(200).collect();
+    let mut body = format!(
+        "<h1>{title}</h1><form method=\"get\" action=\"/s\" class=\"search big\" role=\"search\"><input type=\"search\" name=\"q\" value=\"{value}\" maxlength=\"200\" placeholder=\"{ph}\" aria-label=\"{ph}\" autofocus><button type=\"submit\" class=\"primary\">{go}</button></form><p class=\"muted\">{hint}</p>",
+        title = esc(&t("web.search")),
+        value = esc(&query),
+        ph = esc(&t("web.search_placeholder")),
+        go = esc(&t("web.search")),
+        hint = esc(&t("web.search_hint")),
+    );
+    if !query.trim().is_empty() {
+        let cards = search_cards(&st, &who, &query);
+        if cards.is_empty() {
+            body.push_str(&format!("<p class=\"msg\">{}</p>", esc(&t("web.search_none").replace("{q}", &query))));
+        } else {
+            body.push_str(&format!("<p class=\"muted\">{}</p><div class=\"grid\">{}</div>", esc(&t("web.search_count").replace("{n}", &cards.len().to_string())), cards.iter().map(|c| card_html(&st, &who, c)).collect::<String>()));
+        }
+    }
+    Html(page(&st, &t("web.search"), &who, &body, Some(&csrf))).into_response()
+}
+
+/// Recherche pour le programme client (mêmes résultats que la page web).
+async fn api_search(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<SearchQuery>) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let query: String = q.q.chars().take(200).collect();
+    let entries = search_cards(&st, &who, &query).iter().map(|c| remote_entry(&st, &who, c)).collect();
+    Json(crate::protocol::Search { query, entries }).into_response()
+}
+
+/// Contenu d'un dossier (arborescence partagée, ou `~` : espace personnel), selon les droits,
+/// avec l'état de chaque checklist pour le compte (comme les cartes des pages).
+async fn api_browse(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<PathQuery>) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let Some(tg) = target(&st, &who, &q.path) else { return StatusCode::FORBIDDEN.into_response() };
+    if !tg.store.is_dir(&tg.rel) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !tg.mine && !tg.rel.is_empty() && !access(&st, &who, &tg).view && !subtree_visible(&st, &who, &tg.rel) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
+    let copies = copies_of(&st, &who);
+    let mut entries = Vec::new();
+    for e in tg.store.list_dir(&tg.rel).unwrap_or_default() {
+        if e.is_dir {
+            let shown = tg.mine || !perms(&st, &who, &e.path).is_empty() || subtree_visible(&st, &who, &e.path);
+            if shown {
+                let path = if tg.mine { format!("~/{}", e.path) } else { e.path.clone() };
+                entries.push(crate::protocol::RemoteEntry { path, name: e.name.clone(), is_dir: true, shared: false, mine: tg.mine, progress: None, state: String::new(), sub: String::new(), ..Default::default() });
+            }
+        } else if tg.mine {
+            let c = Card { url: format!("~/{}", e.path), name: mine_name(&copies, &e.path), sub: mine_sub(&st, &copies, &e.path), progress: e.progress, state: CardState::Progress, modified: 0 };
+            entries.push(remote_entry(&st, &who, &c));
+        } else if let Some(c) = shared_tree_card(&st, &who, &copies, &shares, &e.path, e.progress) {
+            entries.push(remote_entry(&st, &who, &c));
+        }
+    }
+    Json(crate::protocol::Browse { path: tg.url_path(), entries }).into_response()
+}
+
+/// Accueil du client : mes checklists (en cours et partagées avec moi).
+async fn api_home(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let lists = my_lists(&st, &who);
+    Json(crate::protocol::Home {
+        mine: lists.progress.iter().map(|c| remote_entry(&st, &who, c)).collect(),
+        shared_with_me: lists.invited.iter().map(|c| remote_entry(&st, &who, c)).collect(),
+        shared_by_me: lists.by_me.iter().map(|c| remote_entry(&st, &who, c)).collect(),
+        recent: Vec::new(),
+    })
+    .into_response()
+}
+
+/// Une liste : son Markdown, sa version et ce que le compte peut en faire.
+async fn api_list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<PathQuery>) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let Some(tg) = target(&st, &who, &q.path) else { return StatusCode::FORBIDDEN.into_response() };
+    let a = access(&st, &who, &tg);
+    if !a.view {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let (Some(text), Some((_, version))) = (tg.store.read_text(&tg.rel), tg.store.read(&tg.rel)) else { return StatusCode::NOT_FOUND.into_response() };
+    let url = tg.url_path();
+    if !tg.mine {
+        if let Ok(mut recent) = st.recent.lock() {
+            let list = recent.entry(who.clone()).or_default();
+            list.retain(|p| p != &url);
+            list.insert(0, url.clone());
+            list.truncate(RECENT_MAX);
+        }
+    }
+    let name = if tg.mine { copies_of(&st, &who).display_name(&tg.rel) } else if a.shared { st.shares.read().map(|s| shared_name(&s, &tg.rel)).unwrap_or_default() } else { stem_of(&tg.rel) };
+    Json(crate::protocol::ListData { path: url, text, version, shared: a.shared, mine: tg.mine, fill: a.fill, copy: a.copy, name }).into_response()
+}
+
+/// Événements en direct (Server-Sent Events) d'une liste : modifications faites par les autres.
+async fn events(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<EventsQuery>) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let Some(tg) = target(&st, &who, &q.path) else { return StatusCode::FORBIDDEN.into_response() };
+    if !access(&st, &who, &tg).view {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    use tokio_stream::StreamExt;
+    let key = tg.key(&who);
+    let stream = tokio_stream::wrappers::BroadcastStream::new(st.changes.subscribe()).filter_map(move |c| match c {
+        Ok(c) if c.key == key => Some(Ok::<_, std::convert::Infallible>(SseEvent::default().json_data(&c).unwrap_or_default())),
+        _ => None,
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::model::{ChoiceStatus, TaskStatus};
+
+    #[test]
+    fn states_keep_the_kind_of_box() {
+        let task = ItemKind::Task(TaskStatus::Todo);
+        assert_eq!(parse_state(task, "done"), Some(ItemKind::Task(TaskStatus::Done)));
+        assert_eq!(parse_state(task, "ok"), None);
+        assert_eq!(parse_state(ItemKind::Choice(ChoiceStatus::Todo), "nok"), Some(ItemKind::Choice(ChoiceStatus::Nok)));
+        assert_eq!(parse_state(ItemKind::Field, "done"), None);
+        assert_eq!(parse_state(task, "<script>"), None);
+    }
+
+    #[test]
+    fn dates_and_urls() {
+        assert_eq!(format_date(0), "1970-01-01 00:00 UTC");
+        assert_eq!(format_date(1_764_633_600), "2025-12-02 00:00 UTC");
+        assert_eq!(path_url("Clients/A B/é.md"), "Clients/A%20B/%C3%A9%2Emd");
+        assert_eq!(path_url("~/audit.md"), "~/audit%2Emd");
+    }
+
+    #[test]
+    fn csrf_must_match() {
+        assert!(csrf_ok("abc", "abc"));
+        assert!(!csrf_ok("abc", "abd") && !csrf_ok("abc", ""));
+    }
+}
