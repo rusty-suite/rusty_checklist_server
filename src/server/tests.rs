@@ -1064,3 +1064,26 @@ async fn accounts_changed_by_another_process_work_at_once_and_accounts_can_be_re
     let (_, _, page) = call(&f.app, Request::get("/login").body(Body::empty()).unwrap()).await;
     assert!(page.contains("web.no_accounts"));
 }
+
+#[tokio::test]
+async fn choice_lines_cycle_ok_not_ok_empty() {
+    let f = fixture("choice");
+    let (cookie, csrf) = login(&f.app, "alice").await;
+    for (state, expect, mark) in [("nok", "ok", "- (Pas OK) Sauvegarde"), ("todo", "nok", "- ( ) Sauvegarde"), ("ok", "todo", "- (OK) Sauvegarde")] {
+        let body = format!(r#"{{"path":"Clients/audit.md","line":2,"state":"{state}","expect_state":"{expect}"}}"#);
+        let (status, _, json) = call(&f.app, edit(&cookie, Some(&csrf), &body)).await;
+        assert_eq!(status, StatusCode::OK, "{state}: {json}");
+        let text = std::fs::read_to_string(f.root.join("Clients/audit.md")).unwrap();
+        assert!(text.contains(mark), "{state}: {text}");
+    }
+    // Choix écrit en oui / non à la main : case à choix, modifiable.
+    std::fs::write(f.root.join("Clients/audit.md"), "# Audit
+- [ ] a
+- (Oui) Antivirus
+").unwrap();
+    let (_, _, page) = call(&f.app, get("/l/Clients/audit.md", &cookie)).await;
+    assert!(page.contains("class=\"item choice\""), "{page}");
+    let (status, _, json) = call(&f.app, edit(&cookie, Some(&csrf), r#"{"path":"Clients/audit.md","line":2,"state":"nok","expect_state":"ok"}"#)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(std::fs::read_to_string(f.root.join("Clients/audit.md")).unwrap().contains("- (Pas OK) Antivirus"));
+}
