@@ -674,6 +674,13 @@ fn heavy_client_talks_to_a_real_server() {
         assert!(a.admin_view().unwrap().accounts.iter().any(|x| x.name == "tech"));
         let r = a.admin(&crate::protocol::AdminOp::SetRights { group: false, subject: "tech".into(), folder: "".into(), rights: vec!["read".into()] }).unwrap();
         assert!(r.error.is_none() && r.view.unwrap().accounts.iter().any(|x| x.name == "tech" && x.rights.contains_key("")));
+        // Compte ajouté au fichier par un autre processus (fenêtre du serveur pendant que le
+        // service tourne) : utilisable sans redémarrer le serveur.
+        let mut other = Accounts::load(&dir);
+        other.set_password("tard", "mot-de-passe-long").unwrap();
+        other.save(&dir).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2600));
+        assert!(remote::connect(&base, &fp, "tard", "mot-de-passe-long").is_ok(), "compte relu par le serveur en marche");
     })();
     server.stop();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1024,4 +1031,36 @@ async fn administration_from_the_client_and_the_web_does_the_same() {
     assert_eq!(h.get(header::LOCATION).unwrap(), "/admin?ok=1");
     assert!(f.state.accounts.read().unwrap().find("carla").is_none());
     assert_eq!(call(&f.app, form("/admin", &alice, &format!("csrf={alice_csrf}&op=create_group&name=y"))).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn accounts_changed_by_another_process_work_at_once_and_accounts_can_be_renamed() {
+    use crate::protocol::{AdminOp, AdminReply};
+    let f = fixture("watch");
+    // La fenêtre du serveur (autre processus) crée un compte pendant que le service tourne.
+    let mut watch = super::accounts::Watcher::new(&f.data);
+    let mut other = f.state.accounts.read().unwrap().clone();
+    other.set_password("nouveau", "mot-de-passe-long").unwrap();
+    other.accounts.iter_mut().find(|a| a.name == "bob").unwrap().admin = true;
+    other.save(&f.data).unwrap();
+    assert!(watch.poll(&f.state.accounts), "fichier changé : relu");
+    assert!(!watch.poll(&f.state.accounts), "pas de changement : rien");
+    login(&f.app, "nouveau").await;
+
+    // Renommer par l'administration : la personne se reconnecte sous son nouveau nom.
+    let (bob, csrf) = login(&f.app, "bob").await;
+    let op = AdminOp::RenameAccount { name: "nouveau".into(), new_name: "nouveau.nom".into() };
+    let req = Request::post("/api/admin").header(header::CONTENT_TYPE, "application/json").header(header::COOKIE, &bob).header("X-CSRF", &csrf).body(Body::from(serde_json::to_string(&op).unwrap())).unwrap();
+    let (_, _, r) = call(&f.app, req).await;
+    let r: AdminReply = serde_json::from_str(&r).unwrap();
+    assert!(r.error.is_none() && r.view.unwrap().accounts.iter().any(|a| a.name == "nouveau.nom"));
+    login(&f.app, "nouveau.nom").await;
+    // Page web : même opération par formulaire.
+    let (_, h, _) = call(&f.app, form("/admin", &bob, &format!("csrf={csrf}&op=rename_account&name=nouveau.nom&new_name=alice"))).await;
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/admin?err=exists");
+
+    // Aucun compte : la page de connexion le dit.
+    f.state.accounts.write().unwrap().accounts.clear();
+    let (_, _, page) = call(&f.app, Request::get("/login").body(Body::empty()).unwrap()).await;
+    assert!(page.contains("web.no_accounts"));
 }

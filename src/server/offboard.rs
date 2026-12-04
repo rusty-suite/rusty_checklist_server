@@ -140,6 +140,56 @@ pub fn delete_account(data_dir: &Path, accounts: &Arc<RwLock<Accounts>>, shares:
     Ok(report)
 }
 
+/// Renomme un compte : droits et groupes (portés par le compte), listes partagées (propriétaire
+/// et invités) et espace personnel suivent. `shares` : l'état du serveur en marche, sinon
+/// `None` (fichier sur le disque). Les sessions ouvertes sous l'ancien nom se terminent.
+pub fn rename_account(data_dir: &Path, accounts: &Arc<RwLock<Accounts>>, shares: Option<&RwLock<Shares>>, old: &str, new: &str) -> Result<String, String> {
+    let (before, after) = {
+        let mut acc = accounts.write().map_err(|e| e.to_string())?;
+        let before = acc.rename_account(old, new)?;
+        let after = new.trim().to_string();
+        acc.save(data_dir)?;
+        (before, after)
+    };
+    let rename_in = |s: &mut Shares| {
+        for p in s.paths() {
+            let mut a = s.audience(&p);
+            let mut changed = false;
+            if a.owner.eq_ignore_ascii_case(&before) {
+                a.owner = after.clone();
+                changed = true;
+            }
+            for n in &mut a.accounts {
+                if n.eq_ignore_ascii_case(&before) {
+                    *n = after.clone();
+                    changed = true;
+                }
+            }
+            if changed {
+                s.set_audience(&p, a);
+            }
+        }
+    };
+    match shares {
+        Some(lock) => {
+            let mut s = lock.write().map_err(|e| e.to_string())?;
+            rename_in(&mut s);
+            s.save(data_dir)?;
+        }
+        None => {
+            let mut s = Shares::load(data_dir);
+            rename_in(&mut s);
+            s.save(data_dir)?;
+        }
+    }
+    let (from, to) = (personal_dir(data_dir, &before), personal_dir(data_dir, &after));
+    if from != to && from.is_dir() && !to.exists() {
+        std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+    }
+    log::info!("Compte renommé");
+    Ok(after)
+}
+
 /// Mot de confirmation aléatoire (à recopier pour valider une suppression).
 pub fn confirmation_word() -> String {
     const WORDS: [&str; 12] = ["MONTAGNE", "RIVIERE", "SOLEIL", "FORET", "NUAGE", "ORANGE", "LUNE", "VOLCAN", "GLACIER", "PRAIRIE", "TEMPETE", "OCEAN"];
@@ -191,6 +241,15 @@ mod tests {
         assert!(s.audience("A/s-1.md").restricted(), "toujours réservée");
         assert_eq!(s.audience("A/s-2.md").owner, "marc");
         assert!(accounts.read().unwrap().find("paul").is_none());
+        // Renommer : listes partagées, invités et espace personnel suivent.
+        std::fs::create_dir_all(personal_dir(&dir, "anne")).unwrap();
+        rename_account(&dir, &accounts, None, "anne", "anne.m").unwrap();
+        let s = Shares::load(&dir);
+        assert_eq!(s.audience("A/s-1.md").owner, "anne.m");
+        assert!(personal_dir(&dir, "anne.m").is_dir() && !personal_dir(&dir, "anne").exists());
+        assert!(accounts.read().unwrap().find("anne.m").is_some());
+        assert_eq!(rename_account(&dir, &accounts, None, "anne.m", "marc").err().as_deref(), Some("exists"));
+        assert_eq!(rename_account(&dir, &accounts, None, "anne.m", "pas valide").err().as_deref(), Some("name"));
         let w = confirmation_word();
         assert!(w.contains('-') && w.len() >= 8);
         let _ = std::fs::remove_dir_all(&dir);

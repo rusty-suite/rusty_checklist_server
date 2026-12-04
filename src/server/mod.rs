@@ -150,6 +150,8 @@ impl Server {
         });
         let app = web::router(state.clone());
         let watcher = state.clone();
+        let accounts_state = Arc::downgrade(&state);
+        let mut accounts_watch = accounts::Watcher::new(data_dir);
         let keep = state.clone();
         let handle = axum_server::Handle::new();
         let ip = if settings.loopback_only { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
@@ -164,6 +166,17 @@ impl Server {
                     Err(e) => return log::error!("Serveur : environnement tokio : {e}"),
                 };
                 rt.block_on(async move {
+                    // Comptes changés par un autre processus (fenêtre / service) : relus.
+                    tokio::spawn(async move {
+                        let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+                        loop {
+                            tick.tick().await;
+                            let Some(st) = accounts_state.upgrade() else { break };
+                            if accounts_watch.poll(&st.accounts) {
+                                log::info!("Comptes relus (modifiés hors de ce processus)");
+                            }
+                        }
+                    });
                     // Fichiers déplacés hors du programme : chemins mis à jour au démarrage puis chaque minute.
                     tokio::spawn(async move {
                         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));

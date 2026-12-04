@@ -111,6 +111,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.label(Text::Body.rich(lang.t("server.intro")).color(tk::TEXT_SECONDARY));
     ui.add_space(tk::SPACE_3);
 
+    // Aucun compte : personne ne peut se connecter (serveur neuf, ou comptes de l'ancien
+    // Rusty Checklist non retrouvés). Créer un compte, ou reprendre l'ancien dossier.
+    if app.accounts.read().is_ok_and(|a| a.accounts.is_empty()) {
+        let mut pick = false;
+        ui_kit::card(ui, |ui| {
+            ui_kit::banner(ui, Tone::Warning, &lang.t("server.no_accounts"), Some(&lang.t("server.import_legacy_help")));
+            ui.horizontal(|ui| {
+                if ui_kit::button(ui, &lang.t("server.import_legacy"), ButtonKind::Secondary).clicked() {
+                    pick = true;
+                }
+            });
+        });
+        ui.add_space(tk::SPACE_3);
+        if pick {
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                app.import_legacy_from(&dir);
+            }
+        }
+    }
+
     network(app, ui);
 
     // ── Mode service (standard Rusty Suite) ───────────────────────────────────
@@ -439,6 +459,7 @@ fn accounts(app: &mut App, ui: &mut egui::Ui) {
     }
     let mut save = false;
     let mut error: Option<String> = None;
+    let mut rename_account: Option<(String, String)> = None;
     let app_dir = app.work_dir.clone();
     {
         let Ok(mut acc) = app.accounts.write() else { return };
@@ -478,6 +499,14 @@ fn accounts(app: &mut App, ui: &mut egui::Ui) {
                                 delete = Some(name.clone());
                             }
                         });
+                    });
+                    // Renommer (droits, groupes, listes partagées et espace personnel suivent).
+                    ui.horizontal(|ui| {
+                        let field = form.renames.entry(format!("acc:{name}")).or_insert_with(|| name.clone());
+                        ui.add(egui::TextEdit::singleline(field).desired_width(160.0).char_limit(64));
+                        if ui_kit::button(ui, &lang.t("server.rename"), ButtonKind::Secondary).clicked() && field.trim() != name {
+                            rename_account = Some((name.clone(), field.trim().to_string()));
+                        }
                     });
                     // Nouveau mot de passe (le champ est propre à ce compte).
                     ui.horizontal(|ui| {
@@ -637,6 +666,17 @@ fn accounts(app: &mut App, ui: &mut egui::Ui) {
             if let Err(e) = acc.save(&app.work_dir) {
                 error = Some(e);
             }
+        }
+    }
+    // Renommage hors du verrou des comptes (il touche aussi aux partages et aux dossiers).
+    if let Some((old, new)) = rename_account {
+        let shares = app.server.as_ref().map(|s| s.shares());
+        match crate::server::offboard::rename_account(&app.work_dir, &app.accounts, shares, &old, &new) {
+            Ok(_) => {
+                app.server_form.renames.remove(&format!("acc:{old}"));
+                app.toasts.push(Tone::Success, lang.t("server.account_renamed"), new);
+            }
+            Err(e) => error = Some(lang.t(&format!("server.error_{e}"))),
         }
     }
     if let Some(e) = error {

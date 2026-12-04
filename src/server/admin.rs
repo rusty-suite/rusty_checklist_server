@@ -66,6 +66,15 @@ pub fn apply(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static str> 
             log::info!("Administration : {who} a supprimé le compte {name}");
             return Ok(());
         }
+        AdminOp::RenameAccount { name, new_name } => {
+            super::offboard::rename_account(&st.data_dir, &st.accounts, Some(&st.shares), &name, &new_name).map_err(|e| match e.as_str() {
+                "name" => "name",
+                "exists" => "exists",
+                _ => "unknown",
+            })?;
+            log::info!("Administration : {who} a renommé un compte");
+            return Ok(());
+        }
         AdminOp::Mkdir { parent, name } => {
             st.store.create_dir(&parent, name.trim()).map_err(|_| "folder")?;
             log::info!("Administration : {who} a créé un dossier dans « {parent} »");
@@ -150,7 +159,7 @@ pub fn apply(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static str> 
                 rules.insert(folder, perms);
             }
         }
-        AdminOp::DeleteAccount { .. } | AdminOp::Mkdir { .. } => unreachable!("traités plus haut"),
+        AdminOp::DeleteAccount { .. } | AdminOp::RenameAccount { .. } | AdminOp::Mkdir { .. } => unreachable!("traités plus haut"),
     }
     acc.save(&st.data_dir).map_err(|_| "unknown")?;
     log::info!("Administration : changement par {who}");

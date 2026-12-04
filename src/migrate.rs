@@ -69,6 +69,16 @@ pub fn import_legacy(work_dir: &Path, settings: &mut ServerSettings) -> Option<P
     Some(old)
 }
 
+/// Reprise manuelle : `dir` est le dossier de données de l'ancien programme
+/// (`rusty_checklist-data`) ou le dossier qui le contient. Erreur `empty` : aucun serveur
+/// configuré dedans.
+pub fn import_dir(dir: &Path, work_dir: &Path, settings: &mut ServerSettings) -> Result<(), String> {
+    let old = [dir.to_path_buf(), dir.join(format!("{OLD_APP_ID}-data"))].into_iter().find(|d| has_server(d)).ok_or("empty")?;
+    import_from(&old, work_dir, settings)?;
+    log::info!("Données du serveur reprises (dossier choisi)");
+    Ok(())
+}
+
 /// Copie les dossiers et la section `server` des réglages de `old` vers `work_dir`.
 fn import_from(old: &Path, work_dir: &Path, settings: &mut ServerSettings) -> Result<(), String> {
     for name in COPIED_DIRS {

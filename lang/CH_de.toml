@@ -251,6 +251,12 @@ error = "Server"
 error_root = "Fügen Sie mindestens einen vorhandenen geteilten Ordner hinzu."
 error_name = "Ungültiger Name: nur Buchstaben, Ziffern, . - _"
 error_password = "Passwort zu kurz (mindestens 10 Zeichen)."
+no_accounts = "Noch kein Konto: niemand kann sich anmelden."
+import_legacy_help = "Legen Sie auf der Seite Konten ein Administratorkonto an oder übernehmen Sie Konten, Rechte und Zertifikat des alten Rusty Checklist (sein Datenordner, rusty_checklist-data)."
+import_legacy = "Aus Rusty Checklist übernehmen…"
+import_legacy_none = "Kein eingerichteter Server in diesem Ordner (wählen Sie rusty_checklist-data oder den Ordner, der ihn enthält)."
+account_renamed = "Konto umbenannt"
+error_unknown = "Dieses Konto existiert nicht mehr."
 
 [web]
 lang = "de"
@@ -390,6 +396,7 @@ drop_import = "Markdown-Dateien hier ablegen, um sie als Vorlagen in diesen Ordn
 drop_import_mine = "Markdown-Dateien hier ablegen, um sie als Ihre Listen zu importieren"
 import_done = "{n} Datei(en) importiert."
 import_failed = "{n} abgelehnt (Name schon vergeben, Datei leer oder zu gross, oder kein Recht, hier zu erstellen)."
+no_accounts = "Dieser Server hat noch kein Konto: legen Sie eines im Fenster von Rusty Checklist Server an (Seite Konten)."
 
 [tabs]
 add = "Neuer Tab"
