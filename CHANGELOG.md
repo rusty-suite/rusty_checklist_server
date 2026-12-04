@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.1.0] - 2026-12-04
+
 ### Ajouté
 - Programme serveur séparé du client `rusty_checklist` (jusqu'ici intégré à ce dernier,
   version 0.13) : vue web HTTPS, dossiers partagés, comptes, groupes, droits par dossier,
