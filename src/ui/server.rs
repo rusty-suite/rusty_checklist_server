@@ -501,7 +501,7 @@ fn accounts(app: &mut App, ui: &mut egui::Ui) {
                         });
                     });
                     // Renommer (droits, groupes, listes partagées et espace personnel suivent).
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let field = form.renames.entry(format!("acc:{name}")).or_insert_with(|| name.clone());
                         ui.add(egui::TextEdit::singleline(field).desired_width(160.0).char_limit(64));
                         if ui_kit::button(ui, &lang.t("server.rename"), ButtonKind::Secondary).clicked() && field.trim() != name {
@@ -509,7 +509,7 @@ fn accounts(app: &mut App, ui: &mut egui::Ui) {
                         }
                     });
                     // Nouveau mot de passe (le champ est propre à ce compte).
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let pw = form.passwords.entry(name.clone()).or_default();
                         ui_kit::password_field(ui, pw, None, Some(&lang.t("server.new_password")));
                         if ui_kit::button(ui, &lang.t("server.change_password"), ButtonKind::Secondary).clicked() {
