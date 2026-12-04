@@ -5,6 +5,9 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+### Modifié
+- Kit Rusty Suite v0.14.0 : la mise à jour automatique sous Linux installe le paquet .deb publié (le binaire brut n'est plus publié).
+
 ### Corrigé
 - Lignes à choix écrites en oui / non (`(Oui)`, `(Non)`, `(x)`, `(Yes)`, `(Ja)`…) : cases à choix cochables (OK / Pas OK / vide) dans la vue web et pour le client, au lieu de texte.
 
