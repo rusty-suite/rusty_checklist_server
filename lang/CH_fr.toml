@@ -251,6 +251,12 @@ error = "Serveur"
 error_root = "Ajoutez au moins un dossier partagé existant."
 error_name = "Nom invalide : lettres, chiffres, . - _ seulement."
 error_password = "Mot de passe trop court (10 caractères au moins)."
+no_accounts = "Aucun compte pour l'instant : personne ne peut se connecter."
+import_legacy_help = "Créez un compte administrateur dans la page Comptes, ou reprenez les comptes, droits et certificat de l'ancien Rusty Checklist (son dossier de données, rusty_checklist-data)."
+import_legacy = "Reprendre depuis Rusty Checklist…"
+import_legacy_none = "Aucun serveur configuré dans ce dossier (choisissez rusty_checklist-data, ou le dossier qui le contient)."
+account_renamed = "Compte renommé"
+error_unknown = "Ce compte n'existe plus."
 
 [web]
 lang = "fr"
@@ -390,6 +396,7 @@ drop_import = "Déposez ici des fichiers Markdown pour les importer comme modèl
 drop_import_mine = "Déposez ici des fichiers Markdown pour les importer comme vos listes"
 import_done = "{n} fichier(s) importé(s)."
 import_failed = "{n} refusé(s) (nom déjà pris, fichier vide ou trop gros, ou pas le droit de créer ici)."
+no_accounts = "Ce serveur n'a encore aucun compte : créez-en un dans la fenêtre de Rusty Checklist Server (page Comptes)."
 
 [tabs]
 add = "Nouvel onglet"

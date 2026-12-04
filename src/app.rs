@@ -85,6 +85,9 @@ pub struct App {
     pub discovery: crate::server::discovery::Discovery,
     /// Export / import chiffrés de la configuration (page Comptes).
     pub backup: crate::ui::backup::BackupForm,
+    /// Comptes changés par le service (page web Administration, client) : relus ici aussi.
+    accounts_watch: crate::server::accounts::Watcher,
+    accounts_polled: f64,
 }
 
 impl App {
@@ -94,6 +97,7 @@ impl App {
         ui_kit::set_texts(&cc.egui_ctx, ui_kit::KitTexts::from_lookup(|k| tr.t(k)));
         let mut logo = Logo::new(LogoAnim::Scan);
         logo.play_launch(0.0);
+        let work_dir_for_watch = work_dir.clone();
         let mut app = Self {
             lang,
             work_dir,
@@ -122,6 +126,8 @@ impl App {
             service: None,
             discovery: Default::default(),
             backup: Default::default(),
+            accounts_watch: crate::server::accounts::Watcher::new(&work_dir_for_watch),
+            accounts_polled: 0.0,
         };
         // Première ouverture après la séparation : comptes, certificat et dossiers du serveur
         // intégré à l'ancien Rusty Checklist repris ici (voir `migrate`).
@@ -170,6 +176,29 @@ impl App {
     pub fn stop_server(&mut self) {
         if let Some(s) = self.server.take() {
             s.stop();
+        }
+    }
+
+    /// Reprise manuelle des données de l'ancien Rusty Checklist (dossier choisi), quand la
+    /// reprise automatique ne l'a pas trouvé (installation ailleurs, autre système).
+    pub fn import_legacy_from(&mut self, dir: &std::path::Path) {
+        match crate::migrate::import_dir(dir, &self.work_dir, &mut self.settings.server) {
+            Ok(()) => {
+                self.save_settings();
+                let fresh = crate::server::accounts::Accounts::load(&self.work_dir);
+                if let Ok(mut acc) = self.accounts.write() {
+                    *acc = fresh;
+                }
+                if self.server.is_some() {
+                    self.stop_server();
+                    self.start_server();
+                }
+                self.toasts.push(Tone::Success, self.lang.t("server.imported_legacy"), dir.display().to_string());
+            }
+            Err(e) => {
+                let text = if e == "empty" { self.lang.t("server.import_legacy_none") } else { e };
+                self.toasts.push(Tone::Error, self.lang.t("server.error"), text);
+            }
         }
     }
 
@@ -374,6 +403,12 @@ impl eframe::App for App {
         self.key_help.begin_frame(ctx);
         self.poll_kit(ctx);
         self.shortcuts(ctx);
+        let now = ctx.input(|i| i.time);
+        if now - self.accounts_polled > 2.0 {
+            self.accounts_polled = now;
+            self.accounts_watch.poll(&self.accounts);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
 
         // ── Châssis : barre d'état, menu latéral, barre d'outils ─────────────────
         let languages = self.lang.tf("kit.languages_count", &[("count", &rusty_core::lang::STEMS.len().to_string())]);

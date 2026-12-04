@@ -251,6 +251,12 @@ error = "Server"
 error_root = "Add at least one existing shared folder."
 error_name = "Invalid name: letters, digits, . - _ only."
 error_password = "Password too short (at least 10 characters)."
+no_accounts = "No account yet: nobody can sign in."
+import_legacy_help = "Create an administrator account on the Accounts page, or take over the accounts, rights and certificate of the old Rusty Checklist (its data folder, rusty_checklist-data)."
+import_legacy = "Take over from Rusty Checklist…"
+import_legacy_none = "No configured server in this folder (choose rusty_checklist-data, or the folder that contains it)."
+account_renamed = "Account renamed"
+error_unknown = "This account no longer exists."
 
 [web]
 lang = "en"
@@ -390,6 +396,7 @@ drop_import = "Drop Markdown files here to import them as templates in this fold
 drop_import_mine = "Drop Markdown files here to import them as your lists"
 import_done = "{n} file(s) imported."
 import_failed = "{n} refused (name already used, empty or too large file, or no right to create here)."
+no_accounts = "This server has no account yet: create one in the Rusty Checklist Server window (Accounts page)."
 
 [tabs]
 add = "New tab"

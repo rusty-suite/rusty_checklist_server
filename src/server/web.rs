@@ -209,7 +209,12 @@ async fn login_page(AxState(st): AxState<Arc<AppState>>) -> Html<String> {
 /// enregistrer ; après un échec, le nom reste rempli.
 fn login_html(st: &AppState, error: Option<&str>, username: &str) -> String {
     let t = &st.t;
-    let err = error.map(|e| format!("<p class=\"error\" role=\"alert\">{}</p>", esc(e))).unwrap_or_default();
+    let mut err = error.map(|e| format!("<p class=\"error\" role=\"alert\">{}</p>", esc(e))).unwrap_or_default();
+    // Aucun compte (serveur neuf, ou comptes de l'ancien programme non repris) : personne ne
+    // peut se connecter ; on le dit au lieu de refuser sans explication.
+    if st.accounts.read().is_ok_and(|a| a.accounts.is_empty()) {
+        err.push_str(&format!("<p class=\"error\" role=\"alert\">{}</p>", esc(&t("web.no_accounts"))));
+    }
     let body = format!(
         "<form id=\"login\" name=\"login\" method=\"post\" action=\"/login\" autocomplete=\"on\" class=\"card login\"><img class=\"login-logo\" src=\"/static/logo.svg\" alt=\"\"><h1>{title}</h1>{err}\
          <label for=\"username\">{user}</label>\
@@ -2244,6 +2249,7 @@ impl AdminForm {
             "create_account" => O::CreateAccount { name: self.name, password: self.password, admin: on(&self.admin) },
             "set_password" => O::SetPassword { name: self.name, password: self.password },
             "set_admin" => O::SetAdmin { name: self.name, admin: self.admin == "1" },
+            "rename_account" => O::RenameAccount { name: self.name, new_name: self.new_name },
             "delete_account" => O::DeleteAccount { name: self.name },
             "create_group" => O::CreateGroup { name: self.name },
             "rename_group" => O::RenameGroup { name: self.name, new_name: self.new_name },
@@ -2383,6 +2389,13 @@ async fn admin_page(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
             min = view.min_password,
             ph = esc(&t("admin.new_password")),
             label = esc(&t("admin.change_password")),
+        ));
+        body.push_str(&format!(
+            "<form method=\"post\" action=\"/admin\" class=\"row\">{h}{n}<input name=\"new_name\" maxlength=\"64\" required placeholder=\"{ph}\"> <button>{label}</button></form>",
+            h = hidden("rename_account"),
+            n = field("name", &a.name),
+            ph = esc(&t("admin.new_name")),
+            label = esc(&t("admin.rename")),
         ));
         if !view.groups.is_empty() {
             body.push_str(&format!("<div class=\"row\"><span class=\"muted\">{}</span>", esc(&t("admin.member_of"))));
