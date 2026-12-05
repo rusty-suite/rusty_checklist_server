@@ -174,6 +174,8 @@ create_help = "Ordner, Listen und Vorlagen erstellen und aus einer Vorlage getei
 edit_templates_help = "Eine geteilte Liste wieder zur Vorlage machen. Vorlagen selbst werden im Web nie geändert: Ausfüllen erstellt eine persönliche Kopie."
 manage_help = "Alles."
 manage = "Verwalten"
+hidden = "Verborgen"
+hidden_help = "Der Ordner und sein ganzer Inhalt sind unsichtbar, auch wenn eine Gruppe oder ein übergeordneter Ordner ein Recht gibt. Hat Vorrang vor allen anderen Rechten (ausser der Administratorrolle)."
 
 [server]
 title = "Server"

@@ -174,6 +174,8 @@ create_help = "Creare cartelle, liste e modelli, e creare liste condivise da un 
 edit_templates_help = "Rendere di nuovo modello una lista condivisa. I modelli stessi non vengono mai modificati dal web: compilarli crea una copia personale."
 manage_help = "Tutto."
 manage = "Gestire"
+hidden = "Nascosto"
+hidden_help = "La cartella e tutto il suo contenuto sono invisibili, anche se un gruppo o una cartella superiore dà un diritto. Prevale su tutti gli altri diritti (tranne il ruolo di amministratore)."
 
 [server]
 title = "Server"

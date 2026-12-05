@@ -40,10 +40,17 @@ pub enum Right {
     EditTemplates,
     /// Tout.
     Manage,
+    /// Masqué : le dossier et tout son contenu sont invisibles pour ce compte (ou ce groupe),
+    /// même si un autre droit (d'un groupe, d'un dossier parent) y donne accès. L'emporte
+    /// sur tous les autres droits ; seul le rôle d'administrateur passe outre.
+    Hidden,
 }
 
 impl Right {
-    pub const ALL: [Right; 6] = [Right::Read, Right::Use, Right::Collaborate, Right::Create, Right::EditTemplates, Right::Manage];
+    /// Tous les droits, dans l'ordre d'affichage (éditeurs, légende).
+    pub const ALL: [Right; 7] = [Right::Read, Right::Use, Right::Collaborate, Right::Create, Right::EditTemplates, Right::Manage, Right::Hidden];
+    /// Droits qui donnent accès (tout sauf « Masqué »).
+    pub const GRANTS: [Right; 6] = [Right::Read, Right::Use, Right::Collaborate, Right::Create, Right::EditTemplates, Right::Manage];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -53,6 +60,7 @@ impl Right {
             Right::Create => "right.create",
             Right::EditTemplates => "right.edit_templates",
             Right::Manage => "right.manage",
+            Right::Hidden => "right.hidden",
         }
     }
 
@@ -69,6 +77,7 @@ impl Right {
             Right::Create => "right.create_help",
             Right::EditTemplates => "right.edit_templates_help",
             Right::Manage => "right.manage_help",
+            Right::Hidden => "right.hidden_help",
         }
     }
 }
@@ -85,9 +94,9 @@ pub struct Perms(u8);
 impl Perms {
     pub const NONE: Perms = Perms(0);
 
-    /// Tous les droits.
+    /// Tous les droits d'accès (jamais « Masqué »).
     pub fn all() -> Self {
-        Right::ALL.iter().copied().collect()
+        Right::GRANTS.iter().copied().collect()
     }
 
     /// Un seul droit.
@@ -97,7 +106,7 @@ impl Perms {
 
     /// Ancien niveau : ce droit et tous ceux qui le précèdent.
     pub fn up_to(level: Right) -> Self {
-        Right::ALL.iter().copied().filter(|r| *r <= level).collect()
+        Right::GRANTS.iter().copied().filter(|r| *r <= level).collect()
     }
 
     pub fn is_empty(self) -> bool {
@@ -320,7 +329,48 @@ impl Accounts {
     /// compter le rôle d'administrateur.
     pub fn explicit_perms(&self, account: &str, path: &str) -> Perms {
         let Some(a) = self.find(account) else { return Perms::NONE };
-        self.groups_of(a).fold(rules_for(&a.rights, path), |acc, g| acc.union(rules_for(&g.rights, path)))
+        let all = self.groups_of(a).fold(rules_for(&a.rights, path), |acc, g| acc.union(rules_for(&g.rights, path)));
+        // « Masqué » sur ce dossier ou un parent (compte ou groupe) : plus aucun accès.
+        if all.contains(Right::Hidden) {
+            Perms::NONE
+        } else {
+            all
+        }
+    }
+
+    /// Accès direct : dossiers les plus hauts où le compte a un droit (aucun dossier parent
+    /// accessible). La personne voit ces dossiers comme premier niveau, jamais leurs parents.
+    /// `[""]` (la racine) pour un administrateur ou un droit sur la racine. `exists` : le
+    /// dossier existe-t-il encore (un droit sur un dossier disparu n'est pas proposé).
+    pub fn visible_roots(&self, account: &str, exists: impl Fn(&str) -> bool) -> Vec<String> {
+        let Some(a) = self.find(account) else { return Vec::new() };
+        if a.admin || !self.perms(account, "").is_empty() {
+            return vec![String::new()];
+        }
+        let mut folders: Vec<String> = a.rights.keys().map(|f| norm_folder(f)).collect();
+        for g in self.groups_of(a) {
+            folders.extend(g.rights.keys().map(|f| norm_folder(f)));
+        }
+        folders.sort();
+        folders.dedup();
+        let viewable = |f: &str| !self.perms(account, f).is_empty();
+        let mut roots: Vec<String> = folders
+            .into_iter()
+            .filter(|f| !f.is_empty() && viewable(f) && exists(f))
+            .filter(|f| {
+                // Aucun parent strict accessible.
+                let segs: Vec<&str> = f.split('/').collect();
+                (1..segs.len()).all(|n| !viewable(&segs[..n].join("/")))
+            })
+            .collect();
+        roots.sort_by_key(|f| f.to_lowercase());
+        roots
+    }
+
+    /// Dossier de premier niveau (accès direct) qui contient `path`, s'il y en a un.
+    pub fn root_of(&self, account: &str, path: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+        let p = norm_folder(path);
+        self.visible_roots(account, exists).into_iter().find(|r| folder_contains(r, &p))
     }
 
     /// Chaque droit effectif sur un chemin et d'où il vient (le compte d'abord, puis le
@@ -332,7 +382,7 @@ impl Accounts {
         }
         let own = rules_for(&a.rights, path);
         let groups: Vec<(&Group, Perms)> = self.groups_of(a).map(|g| (g, rules_for(&g.rights, path))).collect();
-        Right::ALL
+        let mut out: Vec<(Right, Source)> = Right::ALL
             .into_iter()
             .filter_map(|r| {
                 if own.contains(r) {
@@ -341,7 +391,12 @@ impl Accounts {
                     groups.iter().find(|(_, p)| p.contains(r)).map(|(g, _)| (r, Source::Group(g.name.clone())))
                 }
             })
-            .collect()
+            .collect();
+        // Masqué : aucun autre droit ne compte.
+        if out.iter().any(|(r, _)| *r == Right::Hidden) {
+            out.retain(|(r, _)| *r == Right::Hidden);
+        }
+        out
     }
 
     /// Noms des groupes (existants) dont le compte est membre.
@@ -352,20 +407,6 @@ impl Accounts {
     /// Groupes dont le compte est membre.
     fn groups_of<'a>(&'a self, a: &'a Account) -> impl Iterator<Item = &'a Group> + 'a {
         self.groups.iter().filter(move |g| a.groups.iter().any(|n| n.eq_ignore_ascii_case(&g.name)))
-    }
-
-    /// Le compte a-t-il un droit sur un dossier situé sous `path` (pour montrer le chemin qui
-    /// y mène, et rien d'autre) ? `exists` : le dossier du droit existe-t-il encore — un droit
-    /// sur un dossier disparu ne doit pas rendre visibles ses parents. Toujours vrai pour un
-    /// administrateur.
-    pub fn has_rule_below(&self, account: &str, path: &str, exists: impl Fn(&str) -> bool) -> bool {
-        let Some(a) = self.find(account) else { return false };
-        if a.admin {
-            return true;
-        }
-        let prefix = format!("{}/", norm_folder(path));
-        let below = |rights: &Rules| rights.iter().any(|(f, p)| !p.is_empty() && norm_folder(f).starts_with(&prefix) && exists(&norm_folder(f)));
-        below(&a.rights) || self.groups_of(a).any(|g| below(&g.rights))
     }
 
     /// Droits effectifs d'un compte sur chaque dossier cité par ses droits ou ceux de ses
@@ -487,6 +528,30 @@ mod tests {
     }
 
     #[test]
+    fn hidden_wins_and_direct_access_shows_only_top_folders() {
+        let mut a = sample();
+        // alice : Lire sur Clients, Collaborer sur Clients/ACME ; bob (techniciens) : Lire partout.
+        assert_eq!(a.visible_roots("alice", |_| true), vec!["Clients".to_string()]);
+        assert_eq!(a.visible_roots("bob", |_| true), vec![String::new()], "droit sur la racine");
+        assert_eq!(a.visible_roots("admin", |_| true), vec![String::new()]);
+        a.accounts[0].rights.insert("Interne/RH".into(), Right::Read.into());
+        assert_eq!(a.visible_roots("alice", |_| true), vec!["Clients".to_string(), "Interne/RH".to_string()]);
+        assert_eq!(a.visible_roots("alice", |f| f != "Interne/RH"), vec!["Clients".to_string()], "dossier disparu");
+        assert_eq!(a.root_of("alice", "Clients/ACME/x.md", |_| true).as_deref(), Some("Clients"));
+        assert_eq!(a.root_of("alice", "Interne", |_| true), None);
+        // Masqué sur un dossier : invisible même avec le droit d'un groupe sur la racine.
+        a.accounts[1].rights.insert("Interventions/Secret".into(), Right::Hidden.into());
+        assert!(a.perms("bob", "Interventions/Secret/x.md").is_empty());
+        assert!(!a.perms("bob", "Interventions/autre.md").is_empty());
+        assert_eq!(a.explain("bob", "Interventions/Secret").into_iter().map(|x| x.0).collect::<Vec<_>>(), vec![Right::Hidden]);
+        // Masqué donné au groupe : vaut pour tous ses membres ; l'administrateur passe outre.
+        a.groups[0].rights.insert("Clients".into(), Right::Hidden.into());
+        assert!(a.perms("bob", "Clients/x.md").is_empty());
+        assert!(!a.perms("admin", "Clients/x.md").is_empty());
+        assert!(!Perms::all().contains(Right::Hidden) && !Perms::up_to(Right::Manage).contains(Right::Hidden));
+    }
+
+    #[test]
     fn rights_add_up_over_parent_folders() {
         let a = sample();
         assert_eq!(a.perms("alice", "Clients/Autre/liste.md"), set(&[Right::Read]));
@@ -523,8 +588,6 @@ mod tests {
         assert_eq!(a.explicit_perms("bob", "Interventions/x.md"), set(&[Right::Read, Right::Create]));
         let eff = a.effective("bob");
         assert_eq!(eff.iter().map(|(f, r)| (f.as_str(), r.len())).collect::<Vec<_>>(), [("", 1), ("Interventions", 2), ("Interventions/Urgent", 3)]);
-        assert!(a.has_rule_below("bob", "Interventions", |_| true) && !a.has_rule_below("bob", "Clients", |_| true));
-        assert!(!a.has_rule_below("bob", "Interventions", |_| false), "dossier du droit disparu : parent caché");
         // Renommer un groupe garde ses membres ; le supprimer les retire.
         a.rename_group("techniciens", "techs").unwrap();
         assert_eq!(a.explain("bob", "Interventions/x.md")[0].1, Source::Group("techs".into()));
