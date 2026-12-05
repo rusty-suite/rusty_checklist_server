@@ -367,11 +367,6 @@ impl Accounts {
         roots
     }
 
-    /// Dossier de premier niveau (accès direct) qui contient `path`, s'il y en a un.
-    pub fn root_of(&self, account: &str, path: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
-        let p = norm_folder(path);
-        self.visible_roots(account, exists).into_iter().find(|r| folder_contains(r, &p))
-    }
 
     /// Chaque droit effectif sur un chemin et d'où il vient (le compte d'abord, puis le
     /// premier groupe qui le donne).
@@ -537,8 +532,6 @@ mod tests {
         a.accounts[0].rights.insert("Interne/RH".into(), Right::Read.into());
         assert_eq!(a.visible_roots("alice", |_| true), vec!["Clients".to_string(), "Interne/RH".to_string()]);
         assert_eq!(a.visible_roots("alice", |f| f != "Interne/RH"), vec!["Clients".to_string()], "dossier disparu");
-        assert_eq!(a.root_of("alice", "Clients/ACME/x.md", |_| true).as_deref(), Some("Clients"));
-        assert_eq!(a.root_of("alice", "Interne", |_| true), None);
         // Masqué sur un dossier : invisible même avec le droit d'un groupe sur la racine.
         a.accounts[1].rights.insert("Interventions/Secret".into(), Right::Hidden.into());
         assert!(a.perms("bob", "Interventions/Secret/x.md").is_empty());

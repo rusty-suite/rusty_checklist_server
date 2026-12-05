@@ -63,6 +63,7 @@ pub fn apply(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static str> 
                 }
             }
             super::offboard::delete_account(&st.data_dir, &st.accounts, Some(&st.shares), &name, false).map_err(|_| "unknown")?;
+            super::account::reload(st);
             log::info!("Administration : {who} a supprimé le compte {name}");
             return Ok(());
         }
@@ -72,6 +73,8 @@ pub fn apply(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static str> 
                 "exists" => "exists",
                 _ => "unknown",
             })?;
+            super::account::reload(st);
+            super::account::notify(st, new_name.trim(), "admin", &(st.t)("notify.renamed").replace("{name}", new_name.trim()), "/account");
             log::info!("Administration : {who} a renommé un compte");
             return Ok(());
         }
@@ -82,6 +85,27 @@ pub fn apply(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static str> 
         }
         _ => {}
     }
+    // Comptes à prévenir après le changement (droits, groupe, rôle).
+    let touched: Vec<String> = match &op {
+        AdminOp::SetAdmin { name, .. } | AdminOp::SetPassword { name, .. } => vec![name.clone()],
+        AdminOp::SetMember { account, .. } => vec![account.clone()],
+        AdminOp::SetRights { group: false, subject, .. } => vec![subject.clone()],
+        AdminOp::SetRights { group: true, subject, .. } => st.accounts.read().map(|a| a.accounts.iter().filter(|x| x.groups.iter().any(|g| g.eq_ignore_ascii_case(subject))).map(|x| x.name.clone()).collect()).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let key = match &op {
+        AdminOp::SetPassword { .. } => "notify.password",
+        _ => "notify.rights",
+    };
+    apply_accounts(st, who, op)?;
+    for name in touched.iter().filter(|n| !n.eq_ignore_ascii_case(who)) {
+        super::account::notify(st, name, "admin", &(st.t)(key).replace("{who}", who), "/");
+    }
+    Ok(())
+}
+
+/// Opérations sur le fichier des comptes (verrou en écriture le temps du changement).
+fn apply_accounts(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static str> {
     let mut acc = st.accounts.write().map_err(|_| "unknown")?;
     match op {
         AdminOp::CreateAccount { name, password, admin } => {

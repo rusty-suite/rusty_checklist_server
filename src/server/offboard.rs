@@ -129,6 +129,13 @@ pub fn delete_account(data_dir: &Path, accounts: &Arc<RwLock<Accounts>>, shares:
         acc.accounts.retain(|a| !a.name.eq_ignore_ascii_case(leaving));
         acc.save(data_dir)?;
     }
+    // Profil, image et notifications du compte supprimés.
+    let mut profiles = rusty_server::profile::Profiles::load(data_dir);
+    profiles.remove(data_dir, leaving);
+    profiles.save(data_dir)?;
+    let mut notes = rusty_server::notify::Notifications::load(data_dir);
+    notes.clear(leaving);
+    notes.save(data_dir)?;
     if delete_space {
         let dir = personal_dir(data_dir, leaving);
         if dir.exists() {
@@ -182,6 +189,13 @@ pub fn rename_account(data_dir: &Path, accounts: &Arc<RwLock<Accounts>>, shares:
             s.save(data_dir)?;
         }
     }
+    // Profil, image et notifications suivent (fichiers de l'espace compte).
+    let mut profiles = rusty_server::profile::Profiles::load(data_dir);
+    profiles.rename(data_dir, &before, &after);
+    profiles.save(data_dir)?;
+    let mut notes = rusty_server::notify::Notifications::load(data_dir);
+    notes.rename(&before, &after);
+    notes.save(data_dir)?;
     let (from, to) = (personal_dir(data_dir, &before), personal_dir(data_dir, &after));
     if from != to && from.is_dir() && !to.exists() {
         std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
