@@ -24,13 +24,14 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rusty_server::auth::Sessions;
-use rusty_server::web::{enc, esc};
+pub(super) use rusty_server::web::esc;
+use rusty_server::web::enc;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, RwLock};
 
-const COOKIE: &str = "rcl_session";
+pub(super) const COOKIE: &str = "rcl_session";
 const APP_JS: &str = include_str!("static/app.js");
 const STYLE_CSS: &str = include_str!("static/style.css");
 /// Logo du programme (vue web : en-tête, page de connexion, animation d'ouverture) et icône d'onglet.
@@ -88,6 +89,12 @@ pub struct AppState {
     pub https: bool,
     pub recent: Mutex<HashMap<String, Vec<String>>>,
     pub t: Texts,
+    /// Espace compte : profils (e-mail, image, double authentification, réglages) et
+    /// notifications (voir `account`).
+    pub profiles: RwLock<rusty_server::profile::Profiles>,
+    pub notes: Mutex<rusty_server::notify::Notifications>,
+    /// Connexions en attente du code de double authentification : jeton → (compte, heure).
+    pub pending_logins: Mutex<HashMap<String, (String, u64)>>,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -121,10 +128,18 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/list", get(api_list))
         .route("/api/search", get(api_search))
         .route("/api/admin", get(api_admin_view).post(api_admin))
+        .route("/login/code", post(super::account::login_code))
+        .route("/account", get(super::account::account_page).post(super::account::account_form))
+        .route("/account/avatar", post(super::account::avatar_upload))
+        .route("/account/avatar/{name}", get(super::account::avatar))
+        .route("/api/notifications", get(super::account::api_notifications))
+        .route("/api/notifications/read", post(super::account::api_notifications_read))
+        .route("/static/bell.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], rusty_server::notify::BELL_JS) }))
         .route("/admin", get(admin_page).post(admin_form))
         .route("/s", get(search_page))
         .route("/static/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
-        .route("/static/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE_CSS) }))
+        .route("/static/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], format!("{STYLE_CSS}
+{}", rusty_server::notify::BELL_CSS)) }))
         .route("/static/logo.svg", get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], LOGO_SVG) }))
         .route("/static/favicon.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], FAVICON_PNG) }))
         .with_state(state)
@@ -135,7 +150,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 // ─── Session ──────────────────────────────────────────────────────────────────
 
 /// Compte et jeton CSRF de la session, ou `None` (non connecté).
-fn session(st: &AppState, headers: &HeaderMap) -> Option<(String, String)> {
+pub(super) fn session(st: &AppState, headers: &HeaderMap) -> Option<(String, String)> {
     let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
     let token = rusty_server::web::cookie_value(cookie, COOKIE)?;
     let s = st.sessions.get(token)?;
@@ -144,11 +159,11 @@ fn session(st: &AppState, headers: &HeaderMap) -> Option<(String, String)> {
     Some((s.who, s.csrf))
 }
 
-fn to_login() -> Response {
+pub(super) fn to_login() -> Response {
     Redirect::to("/login").into_response()
 }
 
-fn forbidden(st: &AppState) -> Response {
+pub(super) fn forbidden(st: &AppState) -> Response {
     (StatusCode::FORBIDDEN, Html(page(st, &(st.t)("web.forbidden"), "", &format!("<p class=\"msg\">{}</p>", esc(&(st.t)("web.forbidden_text"))), None))).into_response()
 }
 
@@ -160,7 +175,7 @@ fn perms(st: &AppState, who: &str, path: &str) -> Perms {
 // ─── Gabarit ──────────────────────────────────────────────────────────────────
 
 /// Page complète. `csrf` : jeton placé dans une balise meta lue par le script.
-fn page(st: &AppState, title: &str, user: &str, body: &str, csrf: Option<&str>) -> String {
+pub(super) fn page(st: &AppState, title: &str, user: &str, body: &str, csrf: Option<&str>) -> String {
     page_full(st, title, user, body, csrf, false)
 }
 
@@ -175,7 +190,7 @@ fn page_full(st: &AppState, title: &str, user: &str, body: &str, csrf: Option<&s
         format!(
             "<nav><a href=\"/\">{home}</a><a href=\"/f/~\">{mine}</a><a href=\"/f\">{folders}</a><a href=\"/summary\">{summary}</a>{admin}\
              <form method=\"get\" action=\"/s\" class=\"search\" role=\"search\"><input type=\"search\" name=\"q\" maxlength=\"200\" placeholder=\"{search}\" aria-label=\"{search}\"></form>\
-             <form method=\"post\" action=\"/logout\" class=\"logout\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><span>{user}</span><button>{out}</button></form></nav>",
+             {bell}<a class=\"account-link\" href=\"/account\" title=\"{account}\">{avatar}<span>{user}</span></a><form method=\"post\" action=\"/logout\" class=\"logout\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><button>{out}</button></form></nav><script src=\"/static/bell.js\" defer></script>",
             home = esc(&t("web.home")),
             mine = esc(&t("web.my_lists")),
             folders = esc(&t("web.folders")),
@@ -185,6 +200,9 @@ fn page_full(st: &AppState, title: &str, user: &str, body: &str, csrf: Option<&s
             csrf = esc(csrf.unwrap_or("")),
             user = esc(user),
             out = esc(&t("web.logout")),
+            bell = rusty_server::notify::bell_html((&t("bell.title"), &t("bell.mark_all"), &t("bell.settings"), &t("bell.empty")), "/account#notifications"),
+            account = esc(&t("account.title")),
+            avatar = if rusty_server::profile::Profiles::avatar(&st.data_dir, user).is_some() { format!("<img class=\"avatar\" src=\"/account/avatar/{}\" alt=\"\">", enc(user)) } else { String::new() },
         )
     };
     format!(
@@ -250,6 +268,10 @@ async fn login(AxState(st): AxState<Arc<AppState>>, ConnectInfo(addr): ConnectIn
         log::warn!("Connexion refusée depuis {ip}");
         return (StatusCode::UNAUTHORIZED, Html(login_html(&st, Some(&(st.t)("web.login_failed")), &f.username))).into_response();
     };
+    // Double authentification active : la session attend le code (second pas).
+    if let Some(res) = super::account::second_step(&st, &who) {
+        return res;
+    }
     st.sessions.succeeded(ip);
     log::info!("Connexion de {who} depuis {ip}");
     let (token, _) = st.sessions.create(who);
@@ -1383,7 +1405,7 @@ async fn api_template(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, F
 // ─── API ──────────────────────────────────────────────────────────────────────
 
 /// Le jeton anti-CSRF envoyé (en-tête `X-CSRF` ou champ de formulaire) est-il le bon ?
-fn csrf_ok(expected: &str, given: &str) -> bool {
+pub(super) fn csrf_ok(expected: &str, given: &str) -> bool {
     !given.is_empty() && rusty_server::auth::constant_eq(expected, given)
 }
 
@@ -1792,7 +1814,15 @@ async fn api_invite(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, For
             audience.accounts.push(audience.owner.clone());
         }
         log::info!("{who} : partage de {} changé", tg.rel);
+        // Nouvelles personnes invitées : prévenues (cloche).
+        let before = super::account::audience_accounts(&st, &st.shares.read().map(|s| s.audience(&tg.rel)).unwrap_or_default(), &who);
+        let after = super::account::audience_accounts(&st, &audience, &who);
+        let name = if audience.name.is_empty() { stem_of(&tg.rel) } else { audience.name.clone() };
+        let link = format!("/l/{}", path_url(&tg.rel));
         set_audience(&st, &tg.rel, audience);
+        for n in after.iter().filter(|n| !before.iter().any(|b| b.eq_ignore_ascii_case(n))) {
+            super::account::notify(&st, n, "share", &(st.t)("notify.shared").replace("{who}", &who).replace("{name}", &name), &link);
+        }
         return Redirect::to(&format!("/l/{}", path_url(&tg.rel))).into_response();
     }
     // Sa liste : personne de coché, rien à partager.
@@ -1814,7 +1844,12 @@ async fn api_invite(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, For
     match st.store.create_list(&folder, &super::copies::new_hidden_file("s"), &text) {
         Ok(path) => {
             mark_shared(&st, &path, true);
+            let invited = super::account::audience_accounts(&st, &audience, &who);
+            let name = audience.name.clone();
             set_audience(&st, &path, audience);
+            for n in &invited {
+                super::account::notify(&st, n, "share", &(st.t)("notify.shared").replace("{who}", &who).replace("{name}", &name), &format!("/l/{}", path_url(&path)));
+            }
             // La copie personnelle devient la liste partagée : une seule version.
             {
                 let Ok(_guard) = st.copies_lock.lock() else { return forbidden(&st) };

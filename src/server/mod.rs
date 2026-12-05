@@ -1,6 +1,7 @@
 //! Mode serveur : les listes d'un dossier partagées par une vue web (HTTPS), avec comptes,
 //! droits par dossier, vue détaillée modifiable, vue résumé et travail à plusieurs.
 //!
+//! - [`account`] : espace compte (profil, double authentification) et notifications ;
 //! - [`accounts`] : comptes, groupes, droits par dossier ;
 //! - [`admin`] : administration à distance (API du client et page web, mêmes opérations) ;
 //! - [`backup`] : export / import chiffrés de la configuration des utilisateurs ;
@@ -15,6 +16,7 @@
 //! Le socle commun (HTTPS auto-signé, mots de passe, sessions, mDNS, en-têtes de sécurité)
 //! vient de `rusty_server` (kit de la suite).
 
+pub mod account;
 pub mod accounts;
 pub mod admin;
 pub mod backup;
@@ -146,6 +148,9 @@ impl Server {
             changes: tokio::sync::broadcast::channel(256).0,
             https: true,
             recent: Default::default(),
+            profiles: RwLock::new(rusty_server::profile::Profiles::load(data_dir)),
+            notes: std::sync::Mutex::new(rusty_server::notify::Notifications::load(data_dir)),
+            pending_logins: Default::default(),
             t: texts,
         });
         let app = web::router(state.clone());
