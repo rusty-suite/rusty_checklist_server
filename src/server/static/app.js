@@ -61,7 +61,7 @@
   var area = document.querySelector(".md-text");
   var layer = document.querySelector(".md-layer");
   if (!area || !layer) return;
-  var BOX = { " ": "todo", "x": "done", "X": "done", "En cours": "progress", "Validé": "done", "Annulé": "cancel", "~": "progress", "-": "cancel", "OK": "ok", "Pas OK": "nok", "KO": "nok" };
+  var BOX = { " ": "todo", "x": "done", "X": "done", "En cours": "progress", "Validé": "done", "Annulé": "cancel", "~": "progress", "-": "cancel", "OK": "ok", "Pas OK": "nok", "KO": "nok", "Oui": "ok", "Non": "nok", "Yes": "ok", "No": "nok", "Ja": "ok", "Nein": "nok" };
   function span(cls, text) {
     var s = document.createElement("span");
     s.className = cls;

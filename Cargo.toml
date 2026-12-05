@@ -1,6 +1,6 @@
 [package]
 name = "rusty_checklist_server"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Rusty Checklist Server : dossiers de checklists partagés (vue web et client), comptes, groupes, droits, mode service"
@@ -13,14 +13,14 @@ path = "src/main.rs"
 
 [dependencies]
 # Bibliothèque commune avec le client (dépôt rusty_checklist, crates/checklist_core), révision épinglée
-checklist_core = { git = "https://github.com/rusty-suite/rusty_checklist", rev = "58282f83321bfe32f418d33223d70c912136607e" }
+checklist_core = { git = "https://github.com/rusty-suite/rusty_checklist", rev = "8e6446f126047d32be8679402201c879f787c7ca" }
 eframe = { version = "0.31", features = ["default"] }
 egui = "0.31"
 # Charte Rusty Suite : thème, composants, logo, langues, mise à jour (version épinglée)
-rusty_ui = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.13.0" }
-rusty_core = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.13.0" }
+rusty_ui = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.14.0" }
+rusty_core = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.14.0" }
 # Mode serveur : socle commun (HTTPS, comptes, sessions, mDNS, sécurité web) et serveur HTTP.
-rusty_server = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.13.0" }
+rusty_server = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.14.0" }
 axum = "0.8"
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
