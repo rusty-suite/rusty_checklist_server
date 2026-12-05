@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.5.1] - 2026-12-06
+
 ### Ajouté
 - Page Serveur : bouton **« Ouvrir dans le navigateur »** (serveur de la fenêtre ou mode service).
 
