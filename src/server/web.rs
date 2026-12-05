@@ -792,7 +792,7 @@ fn folder_html(st: &AppState, who: &str, path: &str) -> String {
     for e in entries {
         // Un dossier est montré s'il contient au moins un élément accessible ; une liste, si elle est lisible.
         if e.is_dir {
-            if !perms(st, who, &e.path).is_empty() || subtree_visible(st, who, &e.path) {
+            if !perms(st, who, &e.path).is_empty() {
                 dirs.push_str(&folder_card(&e.path, &e.name));
             }
         } else if let Some(c) = shared_tree_card(st, who, &copies, &shares, &e.path, e.progress) {
@@ -805,19 +805,56 @@ fn folder_html(st: &AppState, who: &str, path: &str) -> String {
     format!("<div class=\"grid\">{dirs}{lists}</div>")
 }
 
-/// Un compte a-t-il un droit sur un sous-dossier (pour montrer le chemin qui y mène) ?
-fn subtree_visible(st: &AppState, who: &str, path: &str) -> bool {
-    st.accounts.read().is_ok_and(|a| a.has_rule_below(who, path, |f| st.store.resolve(f).is_some_and(|p| p.is_dir())))
+/// Accès direct : dossiers de premier niveau du compte (`[""]` : toute l'arborescence).
+fn visible_roots(st: &AppState, who: &str) -> Vec<String> {
+    // Dossiers virtuels de montage compris (`is_dir`) : ils existent pour la navigation.
+    st.accounts.read().map(|a| a.visible_roots(who, |f| st.store.is_dir(f))).unwrap_or_default()
+}
+
+/// Dossier de premier niveau qui contient `path` pour ce compte : le fil d'Ariane commence
+/// là (les dossiers parents ne sont jamais montrés). Vide : depuis la racine.
+fn base_of(st: &AppState, who: &str, path: &str) -> String {
+    let roots = visible_roots(st, who);
+    if roots.iter().any(|r| r.is_empty()) {
+        return String::new();
+    }
+    let p = super::accounts::norm_folder(path);
+    roots.into_iter().find(|r| p == *r || p.starts_with(&format!("{r}/"))).unwrap_or_default()
+}
+
+/// Noms affichés des dossiers de premier niveau : le dernier segment, avec le chemin du parent
+/// entre parenthèses quand deux dossiers portent le même nom.
+fn root_names(roots: &[String]) -> Vec<(String, String)> {
+    let last = |r: &str| r.rsplit('/').next().unwrap_or(r).to_string();
+    roots
+        .iter()
+        .map(|r| {
+            let name = last(r);
+            let twin = roots.iter().filter(|o| last(o).eq_ignore_ascii_case(&name)).count() > 1;
+            let shown = match (twin, r.rsplit_once('/')) {
+                (true, Some((parent, _))) => format!("{name} ({parent})"),
+                _ => name,
+            };
+            (r.clone(), shown)
+        })
+        .collect()
 }
 
 /// Fil d'Ariane d'un dossier : chaque niveau est un lien.
-fn breadcrumb(st: &AppState, path: &str, mine: bool) -> String {
+/// Accès direct : les dossiers au-dessus du premier niveau du compte ne sont pas montrés.
+fn breadcrumb(st: &AppState, who: &str, path: &str, mine: bool) -> String {
     let t = &st.t;
     let (root_url, root_name) = if mine { ("/f/~".to_string(), t("web.my_lists")) } else { ("/f".to_string(), t("web.folders")) };
     let mut html = format!("<nav class=\"crumbs\"><a href=\"{root_url}\">{}</a>", esc(&root_name));
+    let base = if mine { String::new() } else { base_of(st, who, path) };
+    // Segments du parent du premier niveau : cachés.
+    let hidden = base.split('/').filter(|s| !s.is_empty()).count().saturating_sub(1);
     let mut acc = String::new();
-    for seg in path.split('/').filter(|s| !s.is_empty()) {
+    for (i, seg) in path.split('/').filter(|s| !s.is_empty()).enumerate() {
         acc = if acc.is_empty() { seg.to_string() } else { format!("{acc}/{seg}") };
+        if i < hidden {
+            continue;
+        }
         let url = if mine { format!("~/{acc}") } else { acc.clone() };
         html.push_str(&format!(" / <a href=\"/f/{}\">{}</a>", path_url(&url), esc(seg)));
     }
@@ -836,11 +873,14 @@ async fn folder(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath
         return forbidden(&st);
     }
     let a = access(&st, &who, &tg);
-    if !tg.mine && !tg.rel.is_empty() && !a.view && !subtree_visible(&st, &who, &tg.rel) {
+    // Accès direct : un dossier sans droit (même parent d'un dossier autorisé) est refusé.
+    if !tg.mine && !tg.rel.is_empty() && !a.view {
         return forbidden(&st);
     }
     let t = &st.t;
-    let mut body = breadcrumb(&st, &tg.rel, tg.mine);
+    let mut body = breadcrumb(&st, &who, &tg.rel, tg.mine);
+    let roots = visible_roots(&st, &who);
+    let direct = !tg.mine && tg.rel.is_empty() && !roots.iter().any(|r| r.is_empty());
     if tg.mine && tg.rel.is_empty() {
         // « Mes listes » : les miennes, en cours ou que j'ai partagées (elles restent les miennes),
         // puis celles où l'on m'a invité.
@@ -865,6 +905,10 @@ async fn folder(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath
             })
             .collect();
         body.push_str(&if cards.is_empty() { format!("<p class=\"msg\">{}</p>", esc(&t("web.no_mine"))) } else { format!("<div class=\"grid\">{cards}</div>") });
+    } else if direct {
+        // Racine sans droit : seulement les dossiers où le compte a un droit, en premier niveau.
+        let cards: String = root_names(&roots).iter().map(|(path, name)| folder_card(path, name)).collect();
+        body.push_str(&if cards.is_empty() { format!("<p class=\"msg\">{}</p>", esc(&t("web.empty_folder"))) } else { format!("<div class=\"grid\">{cards}</div>") });
     } else {
         body.push_str(&folder_html(&st, &who, &tg.rel));
     }
@@ -1119,7 +1163,7 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
         // Noms des états pour l'historique ajouté en direct (« todo=À faire|done=Validé… »).
         state_names = esc(&["todo", "progress", "done", "cancel", "ok", "nok"].iter().map(|n| format!("{n}={}", t(state_key_of(n)))).collect::<Vec<_>>().join("|")),
         note_word = esc(&t("web.history_note")),
-        crumbs = breadcrumb(&st, dir, tg.mine),
+        crumbs = breadcrumb(&st, &who, dir, tg.mine),
         p = esc(&url),
         fill = editable,
         copied = esc(&t("web.explain_copied")),
@@ -1259,7 +1303,7 @@ async fn template_editor(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap
         return forbidden(&st);
     }
     let Some(text) = tg.store.read_text(&tg.rel) else { return forbidden(&st) };
-    Html(page(&st, &tg.rel, &who, &editor_html(&st, &tg.rel, &text, &csrf, None), Some(&csrf))).into_response()
+    Html(page(&st, &tg.rel, &who, &editor_html(&st, &who, &tg.rel, &text, &csrf, None), Some(&csrf))).into_response()
 }
 
 /// Boutons d'insertion de l'éditeur : (clé de langue, texte inséré, en début de ligne, recul du
@@ -1281,7 +1325,7 @@ fn editor_tools(st: &AppState) -> String {
         .collect()
 }
 
-fn editor_html(st: &AppState, rel: &str, text: &str, csrf: &str, message: Option<&str>) -> String {
+fn editor_html(st: &AppState, who: &str, rel: &str, text: &str, csrf: &str, message: Option<&str>) -> String {
     let t = &st.t;
     let dir = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     let msg = message.map(|m| format!("<div class=\"status conflict\" role=\"alert\">{}</div>", esc(m))).unwrap_or_default();
@@ -1291,7 +1335,7 @@ fn editor_html(st: &AppState, rel: &str, text: &str, csrf: &str, message: Option
          <div class=\"md-tools\">{tools}</div><div class=\"md-edit\"><pre class=\"md-layer\" aria-hidden=\"true\"></pre><textarea name=\"text\" class=\"md-text\" spellcheck=\"false\" maxlength=\"200000\">{text}</textarea></div>\
          <details class=\"history\"><summary>{syntax_title}</summary><pre>{syntax}</pre></details>\
          <div class=\"actions\"><button class=\"primary\" type=\"submit\">{save}</button><a class=\"button\" href=\"/l/{url}\">{cancel}</a></div></form>",
-        crumbs = breadcrumb(st, dir, false),
+        crumbs = breadcrumb(st, who, dir, false),
         tools = editor_tools(st),
         title = esc(&t("web.edit_template_title").replace("{name}", rel.rsplit('/').next().unwrap_or(rel))),
         help = esc(&t("web.edit_template_help")),
@@ -1325,7 +1369,7 @@ async fn api_template(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, F
         super::store::ReplaceOutcome::Conflict => {
             // Le texte saisi n'est pas perdu : l'éditeur revient avec, sur la version actuelle.
             let current = tg.store.read_text(&tg.rel).unwrap_or_default();
-            let mut body = editor_html(&st, &tg.rel, text, &csrf, Some(&(st.t)("web.template_conflict")));
+            let mut body = editor_html(&st, &who, &tg.rel, text, &csrf, Some(&(st.t)("web.template_conflict")));
             body = body.replace(&format!("name=\"base\" value=\"{}\"", esc(&super::store::content_hash(text))), &format!("name=\"base\" value=\"{}\"", esc(&super::store::content_hash(&current))));
             (StatusCode::CONFLICT, Html(page(&st, &tg.rel, &who, &body, Some(&csrf)))).into_response()
         }
@@ -2083,15 +2127,23 @@ async fn api_browse(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
     if !tg.store.is_dir(&tg.rel) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !tg.mine && !tg.rel.is_empty() && !access(&st, &who, &tg).view && !subtree_visible(&st, &who, &tg.rel) {
+    if !tg.mine && !tg.rel.is_empty() && !access(&st, &who, &tg).view {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    let base = if tg.mine { String::new() } else { base_of(&st, &who, &tg.rel) };
+    let roots = visible_roots(&st, &who);
+    // Accès direct (même règle que la page web) : la racine ne montre que les dossiers de
+    // premier niveau du compte.
+    if !tg.mine && tg.rel.is_empty() && !roots.iter().any(|r| r.is_empty()) {
+        let entries = root_names(&roots).into_iter().map(|(path, name)| crate::protocol::RemoteEntry { path, name, is_dir: true, ..Default::default() }).collect();
+        return Json(crate::protocol::Browse { path: String::new(), entries, base, can_create: false }).into_response();
     }
     let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
     let copies = copies_of(&st, &who);
     let mut entries = Vec::new();
     for e in tg.store.list_dir(&tg.rel).unwrap_or_default() {
         if e.is_dir {
-            let shown = tg.mine || !perms(&st, &who, &e.path).is_empty() || subtree_visible(&st, &who, &e.path);
+            let shown = tg.mine || !perms(&st, &who, &e.path).is_empty();
             if shown {
                 let path = if tg.mine { format!("~/{}", e.path) } else { e.path.clone() };
                 entries.push(crate::protocol::RemoteEntry { path, name: e.name.clone(), is_dir: true, shared: false, mine: tg.mine, progress: None, state: String::new(), sub: String::new(), ..Default::default() });
@@ -2103,7 +2155,9 @@ async fn api_browse(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
             entries.push(remote_entry(&st, &who, &c));
         }
     }
-    Json(crate::protocol::Browse { path: tg.url_path(), entries }).into_response()
+    // Le client propose « Enregistrer ici » seulement où l'on peut créer (comme la page web).
+    let can_create = tg.store.resolve(&tg.rel).is_some_and(|d| d.is_dir()) && (tg.mine || access(&st, &who, &tg).create);
+    Json(crate::protocol::Browse { path: tg.url_path(), entries, base, can_create }).into_response()
 }
 
 /// Accueil du client : mes checklists (en cours et partagées avec moi).

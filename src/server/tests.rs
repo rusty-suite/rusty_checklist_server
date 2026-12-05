@@ -674,6 +674,17 @@ fn heavy_client_talks_to_a_real_server() {
         assert!(a.admin_view().unwrap().accounts.iter().any(|x| x.name == "tech"));
         let r = a.admin(&crate::protocol::AdminOp::SetRights { group: false, subject: "tech".into(), folder: "".into(), rights: vec!["read".into()] }).unwrap();
         assert!(r.error.is_none() && r.view.unwrap().accounts.iter().any(|x| x.name == "tech" && x.rights.contains_key("")));
+        // Enregistrer sur le serveur depuis le client : dans son espace (ouverte aussitôt),
+        // jamais là où l'on ne peut pas créer.
+        assert!(c.browse("~").unwrap().can_create && !c.browse("Equipe").unwrap().can_create);
+        let path = c.create_list("~", "Nouvelle ronde", "# Nouvelle ronde
+
+- [ ] Porte
+").unwrap();
+        assert!(path.starts_with("~/"), "{path}");
+        assert!(c.list(&path).unwrap().text.contains("- [ ] Porte"));
+        assert!(matches!(c.create_list("Equipe", "Interdit", "# X
+"), Err(RemoteError::Forbidden)));
         // Compte ajouté au fichier par un autre processus (fenêtre du serveur pendant que le
         // service tourne) : utilisable sans redémarrer le serveur.
         let mut other = Accounts::load(&dir);
@@ -930,14 +941,31 @@ async fn folders_without_access_are_never_shown() {
     for page in [&root, &top] {
         assert!(!page.contains("href=\"/f/Interne\"") && !page.contains("href=\"/f/Technique\""), "aucun dossier sans droit : {page}");
     }
-    assert!(top.contains("href=\"/f/Clients\""), "seulement le chemin vers ACME : {top}");
-    let (_, _, clients) = call(&f.app, get("/f/Clients", &cookie)).await;
-    assert!(clients.contains("href=\"/f/Clients/ACME\""), "{clients}");
-    assert!(!clients.contains("visite") && !clients.contains("audit"), "rien d'autre dans le dossier parent : {clients}");
+    // Accès direct : ACME en premier niveau, le dossier parent « Clients » jamais montré.
+    assert!(top.contains("href=\"/f/Clients/ACME\"") && !top.contains("href=\"/f/Clients\""), "seulement ACME : {top}");
+    assert_eq!(call(&f.app, get("/f/Clients", &cookie)).await.0, StatusCode::FORBIDDEN, "dossier parent refusé");
+    let (_, _, acme) = call(&f.app, get("/f/Clients/ACME", &cookie)).await;
+    assert!(acme.contains("fiche") && !acme.contains(">Clients</a>"), "fil d'Ariane sans le parent : {acme}");
     // L'API du programme client applique la même règle.
     let (_, _, browse) = call(&f.app, get("/api/browse?path=", &cookie)).await;
-    assert!(browse.contains("Clients") && !browse.contains("Interne") && !browse.contains("Technique"), "{browse}");
+    let b: crate::protocol::Browse = serde_json::from_str(&browse).unwrap();
+    assert_eq!(b.entries.iter().map(|e| (e.path.as_str(), e.name.as_str())).collect::<Vec<_>>(), vec![("Clients/ACME", "ACME")]);
+    let (_, _, inside) = call(&f.app, get("/api/browse?path=Clients/ACME", &cookie)).await;
+    assert_eq!(serde_json::from_str::<crate::protocol::Browse>(&inside).unwrap().base, "Clients/ACME");
+    assert_eq!(call(&f.app, get("/api/browse?path=Clients", &cookie)).await.0, StatusCode::FORBIDDEN);
     assert_eq!(call(&f.app, get("/f/Interne", &cookie)).await.0, StatusCode::FORBIDDEN);
+    // Masqué : ACME disparaît même avec un droit d'un groupe sur la racine.
+    {
+        let mut acc = f.state.accounts.write().unwrap();
+        acc.groups.push(super::accounts::Group { name: "tous".into(), rights: std::collections::BTreeMap::from([(String::new(), Perms::one(Right::Read))]) });
+        let a = acc.accounts.iter_mut().find(|a| a.name == "acme").unwrap();
+        a.groups.push("tous".into());
+        a.rights.insert("Clients/ACME".into(), Perms::one(Right::Hidden));
+    }
+    let (_, _, top) = call(&f.app, get("/f/Clients", &cookie)).await;
+    assert!(top.contains("visite") && !top.contains("href=\"/f/Clients/ACME\""), "dossier masqué invisible : {top}");
+    assert_eq!(call(&f.app, get("/f/Clients/ACME", &cookie)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&f.app, get("/l/Clients/ACME/fiche.md", &cookie)).await.0, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

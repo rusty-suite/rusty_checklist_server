@@ -174,6 +174,8 @@ create_help = "Create folders, lists and templates, and create shared lists from
 edit_templates_help = "Turn a shared list back into a template. Templates themselves are never changed from the web: filling one in creates a personal copy."
 manage_help = "Everything."
 manage = "Manage"
+hidden = "Hidden"
+hidden_help = "The folder and everything in it are invisible, even if a group or a parent folder gives a right. Wins over every other right (except the administrator role)."
 
 [server]
 title = "Server"

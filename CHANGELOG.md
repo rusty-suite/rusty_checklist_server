@@ -5,6 +5,13 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.4.0] - 2026-12-05
+
+### Ajouté
+- Le client sait où l'on peut créer (« Enregistrer ici ») et reçoit le chemin de la checklist qu'il vient d'enregistrer sur le serveur.
+- **Droit « Masqué »** : le dossier et tout son contenu deviennent invisibles pour le compte ou le groupe, même si un autre droit (groupe, dossier parent) y donne accès ; l'emporte sur tous les autres droits (sauf administrateur). Disponible dans la fenêtre du serveur, la page web Administration et le client.
+- **Accès direct** : une personne ne voit que les dossiers où elle a un droit, présentés en premier niveau (« ACME » plutôt que « Clients › ACME ») ; les dossiers parents ne sont plus montrés ni ouverts, le fil d'Ariane commence à son dossier (vue web et client).
+
 ## [0.3.1] - 2026-12-04
 
 ### Modifié
