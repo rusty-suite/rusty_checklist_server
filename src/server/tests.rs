@@ -66,6 +66,9 @@ fn fixture(name: &str) -> Fixture {
         changes: tokio::sync::broadcast::channel(16).0,
         https: true,
         recent: Default::default(),
+        profiles: Default::default(),
+        notes: Default::default(),
+        pending_logins: Default::default(),
         t: Arc::new(|k: &str| k.to_string()),
     });
     Fixture { app: router(state.clone()), state, root, data }
@@ -1114,4 +1117,75 @@ async fn choice_lines_cycle_ok_not_ok_empty() {
     let (status, _, json) = call(&f.app, edit(&cookie, Some(&csrf), r#"{"path":"Clients/audit.md","line":2,"state":"nok","expect_state":"ok"}"#)).await;
     assert_eq!(status, StatusCode::OK, "{json}");
     assert!(std::fs::read_to_string(f.root.join("Clients/audit.md")).unwrap().contains("- (Pas OK) Antivirus"));
+}
+
+#[tokio::test]
+async fn account_space_two_factor_avatar_and_notifications() {
+    let f = fixture("compte");
+    let (alice, csrf) = login(&f.app, "alice").await;
+    // Page et en-tête : cloche et lien « Mon compte ».
+    let (status, _, page) = call(&f.app, get("/account", &alice)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("rs-bell") && page.contains("href=\"/account\"") && page.contains("/static/bell.js"));
+    // E-mail.
+    let (_, h, _) = call(&f.app, form("/account", &alice, &format!("csrf={csrf}&op=email&email=pas-une-adresse"))).await;
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/account?err=email");
+    let (_, h, _) = call(&f.app, form("/account", &alice, &format!("csrf={csrf}&op=email&email=alice%40exemple.ch"))).await;
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/account?ok=1");
+    assert_eq!(f.state.profiles.read().unwrap().get("alice").email, "alice@exemple.ch");
+    // Mot de passe : l'actuel est exigé.
+    let (_, h, _) = call(&f.app, form("/account", &alice, &format!("csrf={csrf}&op=password&current=faux&password=nouveau-mot-de-passe"))).await;
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/account?err=password_current");
+    let (_, h, _) = call(&f.app, form("/account", &alice, &format!("csrf={csrf}&op=password&current=mot-de-passe-long&password=mot-de-passe-long"))).await;
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/account?ok=1");
+    // Double authentification : code QR proposé, activée avec un bon code.
+    let secret = rusty_server::totp::new_secret();
+    let (_, _, setup) = call(&f.app, get(&format!("/account?setup={secret}"), &alice)).await;
+    assert!(setup.contains("<svg") && setup.contains(&secret));
+    let raw = rusty_server::totp::base32_decode(&secret).unwrap();
+    let now = rusty_server::totp::now();
+    let (_, h, _) = call(&f.app, form("/account", &alice, &format!("csrf={csrf}&op=totp_on&secret={secret}&code=000000"))).await;
+    assert!(h.get(header::LOCATION).unwrap().to_str().unwrap().contains("err=code") || rusty_server::totp::hotp(&raw, rusty_server::totp::step_at(now)) == 0);
+    let code = format!("{:06}", rusty_server::totp::hotp(&raw, rusty_server::totp::step_at(now) + 1));
+    let (_, h, _) = call(&f.app, form("/account", &alice, &format!("csrf={csrf}&op=totp_on&secret={secret}&code={code}"))).await;
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/account?ok=1");
+    // Connexion : mot de passe seul → second pas, pas de session.
+    let req = Request::post("/login").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::from("username=alice&password=mot-de-passe-long")).unwrap();
+    let (status, headers, body) = call(&f.app, req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get(header::SET_COOKIE).is_none() && body.contains("/login/code"));
+    let token = body.split("name=\"token\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let bad = Request::post("/login/code").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::from(format!("token={token}&code=12"))).unwrap();
+    assert_eq!(call(&f.app, bad).await.0, StatusCode::UNAUTHORIZED);
+    let reused = Request::post("/login/code").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::from(format!("token={token}&code={code}"))).unwrap();
+    assert_eq!(call(&f.app, reused).await.0, StatusCode::UNAUTHORIZED, "un code ne sert qu'une fois");
+    // Image de profil (multipart) : image refusée si ce n'en est pas une.
+    let boundary = "XXB";
+    let png = [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0];
+    let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n").into_bytes();
+    body.extend_from_slice(&png);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let req = Request::post("/account/avatar").header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}")).header(header::COOKIE, &alice).body(Body::from(body)).unwrap();
+    let (_, h, _) = call(&f.app, req).await;
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/account?ok=1");
+    let (status, h, _) = call(&f.app, get("/account/avatar/alice", &alice)).await;
+    assert_eq!((status, h.get(header::CONTENT_TYPE).unwrap().to_str().unwrap()), (StatusCode::OK, "image/png"));
+    // Notifications : un administrateur change les droits d'alice → cloche.
+    f.state.accounts.write().unwrap().accounts.iter_mut().find(|a| a.name == "bob").unwrap().admin = true;
+    let (bob, bcsrf) = login(&f.app, "bob").await;
+    let op = crate::protocol::AdminOp::SetRights { group: false, subject: "alice".into(), folder: "Interne".into(), rights: vec!["read".into()] };
+    let req = Request::post("/api/admin").header(header::CONTENT_TYPE, "application/json").header(header::COOKIE, &bob).header("X-CSRF", &bcsrf).body(Body::from(serde_json::to_string(&op).unwrap())).unwrap();
+    call(&f.app, req).await;
+    let (_, _, feed) = call(&f.app, get("/api/notifications", &alice)).await;
+    let feed: rusty_server::notify::Feed = serde_json::from_str(&feed).unwrap();
+    assert_eq!(feed.unread, 1);
+    assert_eq!((feed.items[0].text.as_str(), feed.items[0].kind.as_str()), ("notify.rights", "admin"));
+    let read = Request::post("/api/notifications/read").header(header::CONTENT_TYPE, "application/json").header(header::COOKIE, &alice).header("X-CSRF", &csrf).body(Body::from("{\"all\":true}")).unwrap();
+    assert_eq!(call(&f.app, read).await.0, StatusCode::NO_CONTENT);
+    let (_, _, feed) = call(&f.app, get("/api/notifications", &alice)).await;
+    assert_eq!(serde_json::from_str::<rusty_server::notify::Feed>(&feed).unwrap().unread, 0);
+    // Type coupé dans le profil : plus de notification de ce type.
+    let (_, h, _) = call(&f.app, form("/account", &alice, &format!("csrf={csrf}&op=notify&kind_share=on"))).await;
+    assert_eq!(h.get(header::LOCATION).unwrap(), "/account?ok=1");
+    assert!(!f.state.profiles.read().unwrap().get("alice").wants("admin"));
 }

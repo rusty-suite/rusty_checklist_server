@@ -5,6 +5,15 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.5.0] - 2026-12-05
+
+### Modifié
+- Kit Rusty Suite v0.15.0 (espace compte, double authentification, notifications).
+
+### Ajouté
+- **Cloche de notifications** dans l'en-tête : pastille rouge des non lues, petite animation de 5 s à l'arrivée, liste, « Tout marquer comme lu », rouage des réglages, menu du clic droit. Notifications : une liste est partagée avec vous, un administrateur change vos droits, votre groupe, votre rôle, votre mot de passe ou le nom de votre compte.
+- **Espace compte** (page « Mon compte », lien avec l'image de profil dans l'en-tête) : image de profil, adresse e-mail, changement du mot de passe (l'actuel est demandé), **double authentification** par code temporaire (code QR à scanner avec Aegis, Google ou Microsoft Authenticator…, puis code demandé à chaque connexion après le mot de passe ; un code ne sert qu'une fois), réglages des notifications par type.
+
 ## [0.4.0] - 2026-12-05
 
 ### Ajouté

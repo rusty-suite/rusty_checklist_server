@@ -518,6 +518,7 @@ dependencies = [
  "matchit",
  "memchr",
  "mime",
+ "multer",
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
@@ -909,6 +910,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "core_detect"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1204,6 +1211,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e4cadcff7a5353ba72b7fea76bf2122b5ebdbc68e8155aa56dfdea90083fe1b"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "encoding_rs"
+version = "0.8.44"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5"
+dependencies = [
+ "cfg-if",
+ "core_detect",
+ "multiversion_no_op",
+ "rustversion",
+ "scopeguard",
+ "simdutf8",
 ]
 
 [[package]]
@@ -1737,6 +1758,15 @@ name = "hexf-parse"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
+
+[[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "http"
@@ -2290,6 +2320,29 @@ dependencies = [
  "num-traits",
  "pxfm",
 ]
+
+[[package]]
+name = "multer"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e87776546dc87511aa5ee218730c92b666d7264ab6ed41f9d215af9cd5224b"
+dependencies = [
+ "bytes",
+ "encoding_rs",
+ "futures-util",
+ "http",
+ "httparse",
+ "memchr",
+ "mime",
+ "spin",
+ "version_check",
+]
+
+[[package]]
+name = "multiversion_no_op"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "naga"
@@ -3016,6 +3069,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3322,7 +3381,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty_checklist_server"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "argon2",
  "axum",
@@ -3334,6 +3393,7 @@ dependencies = [
  "ico",
  "image",
  "log",
+ "qrcode",
  "rfd",
  "ring",
  "rustls",
@@ -3351,8 +3411,8 @@ dependencies = [
 
 [[package]]
 name = "rusty_core"
-version = "0.14.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.14.0#383c1027e285470a7364b0c799d6af353ffbb62a"
+version = "0.15.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.15.0#0fd8cd7b291647ac896b2e0126902dc44aa81eec"
 dependencies = [
  "chrono",
  "dirs",
@@ -3371,21 +3431,22 @@ dependencies = [
 [[package]]
 name = "rusty_logo"
 version = "0.1.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.14.0#383c1027e285470a7364b0c799d6af353ffbb62a"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.15.0#0fd8cd7b291647ac896b2e0126902dc44aa81eec"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "rusty_server"
-version = "0.14.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.14.0#383c1027e285470a7364b0c799d6af353ffbb62a"
+version = "0.15.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.15.0#0fd8cd7b291647ac896b2e0126902dc44aa81eec"
 dependencies = [
  "argon2",
  "axum",
  "base64",
  "getrandom 0.2.17",
  "hex",
+ "hmac",
  "log",
  "mdns-sd",
  "netdev",
@@ -3393,14 +3454,16 @@ dependencies = [
  "rcgen",
  "rustls-pemfile",
  "serde",
+ "serde_json",
+ "sha1",
  "sha2",
  "toml 0.8.23",
 ]
 
 [[package]]
 name = "rusty_ui"
-version = "0.14.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.14.0#383c1027e285470a7364b0c799d6af353ffbb62a"
+version = "0.15.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.15.0#0fd8cd7b291647ac896b2e0126902dc44aa81eec"
 dependencies = [
  "egui",
  "egui-phosphor",

@@ -190,3 +190,11 @@ label.confirm { display: inline-flex; align-items: center; gap: 6px; margin-righ
 .card.admin form.inline { display: inline; margin: 0; }
 .card.admin .rules { display: grid; gap: 6px; border-top: 1px solid var(--border); padding-top: 8px; }
 .msg.error { border-color: var(--bad); color: var(--bad); }
+
+/* Espace compte : lien de l'en-tête avec l'image de profil, code QR de la double authentification */
+.account-link { display: inline-flex; align-items: center; gap: 6px; color: var(--text); text-decoration: none; }
+.account-link:hover span { text-decoration: underline; }
+.avatar { width: 26px; height: 26px; border-radius: 999px; object-fit: cover; border: 1px solid var(--border); }
+.avatar.big { width: 72px; height: 72px; }
+.qr { display: inline-block; background: #fff; padding: 8px; border-radius: 8px; line-height: 0; }
+.qr svg { width: 180px; height: 180px; }
