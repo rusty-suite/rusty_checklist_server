@@ -57,7 +57,8 @@ pub struct ServerSettings {
     /// Annonce sur le réseau local (découverte par les clients).
     #[serde(default = "yes")]
     pub announce: bool,
-    /// Démarrer le serveur à l'ouverture du programme (fenêtre principale seulement).
+    /// Ancien réglage « Démarrer à l'ouverture » (client ≤ 0.13) : gardé pour lire les anciens
+    /// fichiers. Le programme serveur démarre toujours à l'ouverture (voir `App::new`).
     #[serde(default)]
     pub auto_start: bool,
     /// N'écouter que sur ce poste (127.0.0.1) : tests, sans fenêtre du pare-feu.
@@ -221,6 +222,12 @@ impl Server {
     }
 
     /// Partages du serveur en marche (à changer ici plutôt que sur le disque).
+    /// État du serveur en marche (tests de bout en bout).
+    #[cfg(test)]
+    pub fn state_for_tests(&self) -> &web::AppState {
+        &self.state
+    }
+
     pub fn shares(&self) -> &RwLock<shares::Shares> {
         &self.state.shares
     }

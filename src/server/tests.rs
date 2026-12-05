@@ -688,6 +688,20 @@ fn heavy_client_talks_to_a_real_server() {
         assert!(c.list(&path).unwrap().text.contains("- [ ] Porte"));
         assert!(matches!(c.create_list("Equipe", "Interdit", "# X
 "), Err(RemoteError::Forbidden)));
+        // Double authentification : le client reçoit le jeton du second pas, puis se connecte
+        // avec le code (code faux refusé).
+        let secret = rusty_server::totp::new_secret();
+        server.state_for_tests().profiles.write().unwrap().update("tech", |p| p.totp = Some(secret.clone()));
+        let token = match remote::connect(&base, &fp, "tech", "mot-de-passe-long") {
+            Err(RemoteError::TwoFactor(t)) => t,
+            other => panic!("second pas attendu : {other:?}"),
+        };
+        assert!(matches!(remote::connect_code(&base, &fp, &token, "000000x"), Err(RemoteError::Login)));
+        let raw = rusty_server::totp::base32_decode(&secret).unwrap();
+        let code = format!("{:06}", rusty_server::totp::hotp(&raw, rusty_server::totp::step_at(rusty_server::totp::now())));
+        let c2 = remote::connect_code(&base, &fp, &token, &code).expect("connexion avec le code");
+        assert_eq!(c2.user, "tech");
+        server.state_for_tests().profiles.write().unwrap().update("tech", |p| p.totp = None);
         // Compte ajouté au fichier par un autre processus (fenêtre du serveur pendant que le
         // service tourne) : utilisable sans redémarrer le serveur.
         let mut other = Accounts::load(&dir);

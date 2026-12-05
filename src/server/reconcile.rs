@@ -35,7 +35,12 @@ impl Folders {
     }
     fn save(&self, data_dir: &Path) {
         if let Ok(text) = toml::to_string(self) {
-            if let Err(e) = crate::document::write_atomic(&Self::file(data_dir), &text) {
+            // Dossier `server/` absent (serveur neuf, aucun compte encore) : créé d'abord.
+            let path = Self::file(data_dir);
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = crate::document::write_atomic(&path, &text) {
                 log::warn!("Dossiers marqués non enregistrés : {e}");
             }
         }
