@@ -95,6 +95,8 @@ pub struct AppState {
     pub notes: Mutex<rusty_server::notify::Notifications>,
     /// Connexions en attente du code de double authentification : jeton → (compte, heure).
     pub pending_logins: Mutex<HashMap<String, (String, u64)>>,
+    /// Journal d'activité (qui a fait quoi, et quand).
+    pub activity: super::activity::Activity,
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -265,7 +267,7 @@ async fn login(AxState(st): AxState<Arc<AppState>>, ConnectInfo(addr): ConnectIn
     let who = st.accounts.read().ok().and_then(|a| a.login(&f.username, &f.password));
     let Some(who) = who else {
         st.sessions.failed(ip);
-        log::warn!("Connexion refusée depuis {ip}");
+        crate::activity!(st, "Connexion refusée depuis {ip}");
         return (StatusCode::UNAUTHORIZED, Html(login_html(&st, Some(&(st.t)("web.login_failed")), &f.username))).into_response();
     };
     // Double authentification active : la session attend le code (second pas).
@@ -273,7 +275,7 @@ async fn login(AxState(st): AxState<Arc<AppState>>, ConnectInfo(addr): ConnectIn
         return res;
     }
     st.sessions.succeeded(ip);
-    log::info!("Connexion de {who} depuis {ip}");
+    crate::activity!(st, "Connexion de {who} depuis {ip}");
     let (token, _) = st.sessions.create(who);
     let mut res = Redirect::to("/").into_response();
     if let Ok(v) = HeaderValue::from_str(&rusty_server::web::session_cookie(COOKIE, &token, st.https)) {
@@ -288,10 +290,11 @@ struct CsrfForm {
 }
 
 async fn logout(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<CsrfForm>) -> Response {
-    if let Some((_, csrf)) = session(&st, &headers) {
+    if let Some((who, csrf)) = session(&st, &headers) {
         if rusty_server::auth::constant_eq(&csrf, &f.csrf) {
             if let Some(token) = headers.get(header::COOKIE).and_then(|c| c.to_str().ok()).and_then(|c| rusty_server::web::cookie_value(c, COOKIE)) {
                 st.sessions.remove(token);
+                crate::activity!(st, "Déconnexion de {who}");
             }
         }
     }
@@ -1272,12 +1275,12 @@ async fn api_import(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, For
     }
     match tg.store.create_list(&tg.rel, &name, text) {
         Ok(path) => {
-            log::info!("{who} a importé {path}");
+            crate::activity!(st, "{who} a importé {path}");
             let url = if tg.mine { format!("~/{path}") } else { path };
             Redirect::to(&format!("/l/{}", path_url(&url))).into_response()
         }
         Err(e) => {
-            log::info!("Import refusé ({e})");
+            crate::activity!(st, "Import refusé ({e})");
             forbidden(&st)
         }
     }
@@ -1385,7 +1388,7 @@ async fn api_template(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, F
     let base = form_value(&form, "base").unwrap_or("");
     match tg.store.replace_text(&tg.rel, base, text) {
         super::store::ReplaceOutcome::Saved => {
-            log::info!("{who} a modifié le modèle {}", tg.rel);
+            crate::activity!(st, "{who} a modifié le modèle {}", tg.rel);
             Redirect::to(&format!("/l/{}", path_url(&tg.rel))).into_response()
         }
         super::store::ReplaceOutcome::Conflict => {
@@ -1577,14 +1580,14 @@ fn create(st: &AppState, headers: &HeaderMap, f: CreateForm, dir: bool) -> Respo
     };
     match result {
         Ok(path) => {
-            log::info!("{who} a créé {path}");
+            crate::activity!(st, "{who} a créé {path}");
             let url = if tg.mine { format!("~/{path}") } else { path };
             // Nouveau modèle (arborescence partagée) : son éditeur s'ouvre tout de suite.
             let page = if dir { "f" } else if tg.mine { "l" } else { "e" };
             Redirect::to(&format!("/{page}/{}", path_url(&url))).into_response()
         }
         Err(e) => {
-            log::info!("Création refusée ({e})");
+            crate::activity!(st, "Création refusée ({e})");
             forbidden(st)
         }
     }
@@ -1632,7 +1635,7 @@ fn make_copy(st: &AppState, who: &str, tg: &Target) -> Option<String> {
             if let Err(e) = copies.save(&dir) {
                 log::warn!("Index des copies non enregistré : {e}");
             }
-            log::info!("{who} utilise le modèle {}", tg.rel);
+            crate::activity!(st, "{who} utilise le modèle {}", tg.rel);
             Some(path)
         }
         Err(e) => {
@@ -1651,7 +1654,7 @@ async fn api_unshare(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Fo
         return forbidden(&st);
     }
     mark_shared(&st, &tg.rel, false);
-    log::info!("{who} : {} redevenue modèle", tg.rel);
+    crate::activity!(st, "{who} : {} redevenue modèle", tg.rel);
     Redirect::to(&format!("/l/{}", path_url(&tg.rel))).into_response()
 }
 
@@ -1763,7 +1766,7 @@ async fn api_revoke(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, For
     } else {
         return forbidden(&st);
     }
-    log::info!("{who} : accès retiré sur {}", tg.rel);
+    crate::activity!(st, "{who} : accès retiré sur {}", tg.rel);
     set_audience(&st, &tg.rel, audience);
     Redirect::to(&format!("/l/{}#access", path_url(&tg.rel))).into_response()
 }
@@ -1813,7 +1816,7 @@ async fn api_invite(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, For
         if !audience.restricted() {
             audience.accounts.push(audience.owner.clone());
         }
-        log::info!("{who} : partage de {} changé", tg.rel);
+        crate::activity!(st, "{who} : partage de {} changé", tg.rel);
         // Nouvelles personnes invitées : prévenues (cloche).
         let before = super::account::audience_accounts(&st, &st.shares.read().map(|s| s.audience(&tg.rel)).unwrap_or_default(), &who);
         let after = super::account::audience_accounts(&st, &audience, &who);
@@ -1863,11 +1866,11 @@ async fn api_invite(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, For
             if let Err(e) = tg.store.delete_list(&tg.rel) {
                 log::warn!("Copie personnelle gardée : {e}");
             }
-            log::info!("{who} a partagé sa liste ({path})");
+            crate::activity!(st, "{who} a partagé sa liste ({path})");
             Redirect::to(&format!("/l/{}", path_url(&path))).into_response()
         }
         Err(e) => {
-            log::info!("Partage refusé ({e})");
+            crate::activity!(st, "Partage refusé ({e})");
             forbidden(&st)
         }
     }
@@ -1902,7 +1905,7 @@ async fn api_remove(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, For
             return forbidden(&st);
         }
         forget_copy(&st, &who, &tg.rel);
-        log::info!("{who} a supprimé une de ses listes");
+        crate::activity!(st, "{who} a supprimé une de ses listes");
         return Redirect::to("/f/~").into_response();
     }
     let a = access(&st, &who, &tg);
@@ -1922,7 +1925,7 @@ async fn api_remove(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, For
     if let Err(e) = saved {
         log::warn!("Partages non enregistrés : {e}");
     }
-    log::info!("{who} a mis à la corbeille {}", tg.rel);
+    crate::activity!(st, "{who} a mis à la corbeille {}", tg.rel);
     let parent = tg.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     Redirect::to(&format!("/f/{}", path_url(parent))).into_response()
 }
@@ -1947,7 +1950,7 @@ async fn api_leave(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form
         audience.accounts.push(audience.owner.clone());
     }
     set_audience(&st, &tg.rel, audience);
-    log::info!("{who} se retire du partage de {}", tg.rel);
+    crate::activity!(st, "{who} se retire du partage de {}", tg.rel);
     Redirect::to("/").into_response()
 }
 

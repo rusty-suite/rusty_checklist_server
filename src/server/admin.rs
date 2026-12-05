@@ -64,7 +64,7 @@ pub fn apply(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static str> 
             }
             super::offboard::delete_account(&st.data_dir, &st.accounts, Some(&st.shares), &name, false).map_err(|_| "unknown")?;
             super::account::reload(st);
-            log::info!("Administration : {who} a supprimé le compte {name}");
+            crate::activity!(st, "Administration : {who} a supprimé le compte {name}");
             return Ok(());
         }
         AdminOp::RenameAccount { name, new_name } => {
@@ -75,12 +75,12 @@ pub fn apply(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static str> 
             })?;
             super::account::reload(st);
             super::account::notify(st, new_name.trim(), "admin", &(st.t)("notify.renamed").replace("{name}", new_name.trim()), "/account");
-            log::info!("Administration : {who} a renommé un compte");
+            crate::activity!(st, "Administration : {who} a renommé un compte");
             return Ok(());
         }
         AdminOp::Mkdir { parent, name } => {
             st.store.create_dir(&parent, name.trim()).map_err(|_| "folder")?;
-            log::info!("Administration : {who} a créé un dossier dans « {parent} »");
+            crate::activity!(st, "Administration : {who} a créé un dossier dans « {parent} »");
             return Ok(());
         }
         _ => {}
@@ -186,6 +186,6 @@ fn apply_accounts(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static 
         AdminOp::DeleteAccount { .. } | AdminOp::RenameAccount { .. } | AdminOp::Mkdir { .. } => unreachable!("traités plus haut"),
     }
     acc.save(&st.data_dir).map_err(|_| "unknown")?;
-    log::info!("Administration : changement par {who}");
+    crate::activity!(st, "Administration : changement par {who}");
     Ok(())
 }

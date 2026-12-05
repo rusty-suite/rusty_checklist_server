@@ -234,10 +234,57 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     });
+    activity_card(app, ui, &lang, &mut changed);
     if changed {
         app.save_settings();
     }
+}
 
+/// Carte « Journal d'activité » : durée de conservation, export automatique tous les X jours
+/// (dossier choisi) et export à la demande. Les réglages s'appliquent sans redémarrer : le
+/// serveur (fenêtre ou service) les relit chaque heure.
+fn activity_card(app: &mut App, ui: &mut egui::Ui, lang: &crate::lang::Lang, changed: &mut bool) {
+    use crate::server::activity::Activity;
+    ui.add_space(tk::SPACE_3);
+    ui.label(Text::Overline.rich(lang.t("activity.title")).color(tk::TEXT_SECONDARY));
+    let dir = Activity::dir_of(&app.work_dir);
+    let mut export_now = false;
+    ui_kit::card(ui, |ui| {
+        ui.label(Text::Caption.rich(lang.t("activity.help")).color(tk::TEXT_SECONDARY));
+        let s = &mut app.settings.server.activity;
+        ui_kit::setting_row(ui, &lang.t("activity.retention"), Some(&lang.t("activity.retention_help")), |ui| {
+            *changed |= ui.add(egui::DragValue::new(&mut s.retention_days).range(0..=3650).suffix(format!(" {}", lang.t("activity.days")))).changed();
+        });
+        ui_kit::setting_row(ui, &lang.t("activity.auto_export"), Some(&lang.t("activity.auto_export_help")), |ui| {
+            *changed |= ui.add(egui::DragValue::new(&mut s.export_every_days).range(0..=365).suffix(format!(" {}", lang.t("activity.days")))).changed();
+        });
+        ui_kit::setting_row(ui, &lang.t("activity.export_dir"), None, |ui| {
+            let shown = if s.export_dir.as_os_str().is_empty() { lang.t("activity.no_dir") } else { s.export_dir.display().to_string() };
+            ui.label(Text::Body.rich(shown).color(tk::TEXT_PRIMARY));
+            if ui_kit::button(ui, &lang.t("activity.choose"), ButtonKind::Secondary).clicked() {
+                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                    s.export_dir = d;
+                    *changed = true;
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            export_now = ui_kit::button_icon(ui, ui_kit::icons::phosphor::FILE_ZIP, &lang.t("activity.export_now"), ButtonKind::Secondary).clicked();
+            if dir.is_dir() && ui_kit::button(ui, &lang.t("activity.open_dir"), ButtonKind::Quiet).clicked() {
+                ui_kit::open_path(&dir.display().to_string());
+            }
+            let days = Activity::files(&dir).len();
+            ui.label(Text::Caption.rich(lang.t("activity.days_kept").replace("{n}", &days.to_string())).color(tk::TEXT_MUTED));
+        });
+    });
+    if export_now {
+        if let Some(dest) = rfd::FileDialog::new().set_file_name(Activity::export_name()).add_filter("Zip", &["zip"]).save_file() {
+            match Activity::export_zip(&dir, &dest) {
+                Ok(n) => app.toasts.push(Tone::Success, lang.t("activity.exported").replace("{n}", &n.to_string()), dest.display().to_string()),
+                Err(e) => app.toasts.push(Tone::Error, lang.t("activity.export_failed"), e),
+            };
+        }
+    }
 }
 
 /// Page « Comptes » : comptes, groupes et droits par dossier, à part de la page Serveur.

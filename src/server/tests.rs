@@ -69,6 +69,7 @@ fn fixture(name: &str) -> Fixture {
         profiles: Default::default(),
         notes: Default::default(),
         pending_logins: Default::default(),
+        activity: super::activity::Activity::new(&data),
         t: Arc::new(|k: &str| k.to_string()),
     });
     Fixture { app: router(state.clone()), state, root, data }
@@ -219,7 +220,7 @@ fn live_https_server() {
     let dir = std::env::temp_dir().join(format!("rcl_live_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("listes")).unwrap();
-    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18445, machine_name: "rcl-test".into(), extra_names: vec![], announce: false, auto_start: false, loopback_only: true };
+    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18445, machine_name: "rcl-test".into(), extra_names: vec![], announce: false, auto_start: false, activity: Default::default(), loopback_only: true };
     let server = super::Server::start(&settings, &dir, Arc::new(RwLock::new(Accounts::default())), Arc::new(|k: &str| k.to_string())).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(800));
     let out = std::process::Command::new("curl").args(["-sk", "-D", "-", "https://127.0.0.1:18445/login"]).output().unwrap();
@@ -245,7 +246,7 @@ fn live_discovery() {
     let dir = std::env::temp_dir().join(format!("rcl_disc_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("listes")).unwrap();
-    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18446, machine_name: "rcl-disc-test".into(), extra_names: vec![], announce: true, auto_start: false, loopback_only: false };
+    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18446, machine_name: "rcl-disc-test".into(), extra_names: vec![], announce: true, auto_start: false, activity: Default::default(), loopback_only: false };
     let server = super::Server::start(&settings, &dir, Arc::new(RwLock::new(Accounts::default())), Arc::new(|k: &str| k.to_string())).unwrap();
     let found = rusty_server::mdns::browse(super::SERVICE_TYPE, std::time::Duration::from_secs(4)).unwrap();
     let fp = server.info.fingerprint.clone();
@@ -1016,6 +1017,9 @@ async fn administration_from_the_client_and_the_web_does_the_same() {
     let (bob, bob_csrf) = login(&f.app, "bob").await;
     let (alice, alice_csrf) = login(&f.app, "alice").await;
 
+    // Journal d'activité : les connexions y sont écrites (une ligne horodatée chacune).
+    let journal: String = super::activity::Activity::files(&super::activity::Activity::dir_of(&f.data)).iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+    assert!(journal.contains("Connexion de bob") && journal.contains("Connexion de alice"), "{journal}");
     // Session : drapeau administrateur ; vue et page réservées aux administrateurs.
     let (_, _, s) = call(&f.app, get("/api/session", &bob)).await;
     assert!(serde_json::from_str::<SessionInfo>(&s).unwrap().admin);
