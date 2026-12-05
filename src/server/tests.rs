@@ -674,6 +674,17 @@ fn heavy_client_talks_to_a_real_server() {
         assert!(a.admin_view().unwrap().accounts.iter().any(|x| x.name == "tech"));
         let r = a.admin(&crate::protocol::AdminOp::SetRights { group: false, subject: "tech".into(), folder: "".into(), rights: vec!["read".into()] }).unwrap();
         assert!(r.error.is_none() && r.view.unwrap().accounts.iter().any(|x| x.name == "tech" && x.rights.contains_key("")));
+        // Enregistrer sur le serveur depuis le client : dans son espace (ouverte aussitôt),
+        // jamais là où l'on ne peut pas créer.
+        assert!(c.browse("~").unwrap().can_create && !c.browse("Equipe").unwrap().can_create);
+        let path = c.create_list("~", "Nouvelle ronde", "# Nouvelle ronde
+
+- [ ] Porte
+").unwrap();
+        assert!(path.starts_with("~/"), "{path}");
+        assert!(c.list(&path).unwrap().text.contains("- [ ] Porte"));
+        assert!(matches!(c.create_list("Equipe", "Interdit", "# X
+"), Err(RemoteError::Forbidden)));
         // Compte ajouté au fichier par un autre processus (fenêtre du serveur pendant que le
         // service tourne) : utilisable sans redémarrer le serveur.
         let mut other = Accounts::load(&dir);
