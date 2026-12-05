@@ -5,6 +5,15 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.5.1] - 2026-12-06
+
+### Ajouté
+- Page Serveur : bouton **« Ouvrir dans le navigateur »** (serveur de la fenêtre ou mode service).
+
+### Corrigé
+- Dossier des données du serveur créé avant d'enregistrer les dossiers suivis (avertissement « chemin introuvable » d'un serveur neuf).
+- **Personne ne pouvait se connecter après la réouverture de la fenêtre** : le serveur ne démarrait que si le réglage « Démarrer à l'ouverture » (désactivé par défaut) était coché. Il démarre maintenant toujours à l'ouverture (sauf si le mode service le fait déjà tourner) ; serveur arrêté : avertissement clair.
+
 ## [0.5.0] - 2026-12-05
 
 ### Modifié

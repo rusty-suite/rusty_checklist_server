@@ -138,10 +138,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     // ── État ──────────────────────────────────────────────────────────────────
     ui.label(Text::Overline.rich(lang.t("server.status")).color(tk::TEXT_SECONDARY));
+    // Adresse de la vue web à ouvrir dans le navigateur : celle du serveur de la fenêtre, ou
+    // celle annoncée par le service (fichier d'état).
+    let web_url = if in_service {
+        rusty_server::service::Service::current(crate::app::APP_ID, crate::app::APP_NAME, &app.work_dir).and_then(|s| match s.state() {
+            rusty_server::service::State::Running(st) => st.urls.first().cloned(),
+            _ => None,
+        })
+    } else {
+        app.server.as_ref().and_then(|s| s.info.urls.first().cloned())
+    };
     ui_kit::card(ui, |ui| {
         if in_service {
             // Le service tient déjà le port : la fenêtre ne lance pas un second serveur.
             ui.label(Text::Body.rich(lang.t("service.gui_disabled")).color(tk::TEXT_SECONDARY));
+            if let Some(url) = &web_url {
+                open_in_browser(ui, &lang, url);
+            }
             return;
         }
         if let Some(server) = &app.server {
@@ -151,8 +164,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.label(Text::Label.rich(lang.t("server.fingerprint")).color(tk::TEXT_SECONDARY));
             ui_kit::copy_value(ui, "srv_fp", &server.info.fingerprint);
+            if let Some(url) = &web_url {
+                open_in_browser(ui, &lang, url);
+            }
         } else {
-            ui.label(Text::Body.rich(lang.t("server.stopped")).color(tk::TEXT_SECONDARY));
+            // Serveur arrêté : personne ne peut se connecter (ni navigateur ni client). On le
+            // dit clairement, à côté du bouton « Démarrer ».
+            ui_kit::banner(ui, Tone::Warning, &lang.t("server.stopped"), Some(&lang.t("server.stopped_help")));
         }
         ui.add_space(tk::SPACE_2);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -211,14 +229,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 let text = lang.t(if s.announce { "settings.on" } else { "settings.off" });
                 changed |= ui_kit::slider2(ui, &mut s.announce, &text).changed();
             });
-        });
-    });
-    // Démarrage à l'ouverture : réglable à tout moment (n'agit pas sur le serveur en marche).
-    ui_kit::card(ui, |ui| {
-        let s = &mut app.settings.server;
-        ui_kit::setting_row(ui, &lang.t("server.auto_start"), Some(&lang.t("server.auto_start_help")), |ui| {
-            let text = lang.t(if s.auto_start { "settings.on" } else { "settings.off" });
-            changed |= ui_kit::slider2(ui, &mut s.auto_start, &text).changed();
         });
     });
     if changed {
@@ -892,4 +902,13 @@ fn rules_editor(ui: &mut egui::Ui, key: &str, rights: &mut Rules, form: &mut Ser
             *save = true;
         }
     });
+}
+
+/// Bouton « Ouvrir dans le navigateur » : la vue web du serveur (certificat auto-signé : le
+/// navigateur demande une fois de l'accepter ; l'empreinte affichée permet de le vérifier).
+fn open_in_browser(ui: &mut egui::Ui, lang: &crate::lang::Lang, url: &str) {
+    ui.add_space(tk::SPACE_1);
+    if ui_kit::button_icon(ui, ui_kit::icons::phosphor::GLOBE, &lang.t("server.open_browser"), ButtonKind::Secondary).on_hover_text(url).clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
 }

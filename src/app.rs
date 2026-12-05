@@ -136,7 +136,9 @@ impl App {
             app.toasts.push(Tone::Success, app.lang.t("server.imported_legacy"), old.display().to_string());
         }
         app.accounts = Arc::new(RwLock::new(crate::server::accounts::Accounts::load(&app.work_dir)));
-        if app.settings.server.auto_start {
+        // Programme serveur : le serveur démarre dès l'ouverture de la fenêtre (sinon personne
+        // ne peut se connecter), sauf si le mode service le fait déjà tourner (même port).
+        if !service_running(&app.work_dir) {
             app.start_server();
         }
         if let Some(v) = rolled_back {
@@ -376,6 +378,11 @@ impl App {
             self.section = Section::Accounts;
         }
     }
+}
+
+/// Le serveur tourne-t-il en service (fichier d'état récent) ?
+fn service_running(work_dir: &std::path::Path) -> bool {
+    rusty_server::service::Service::current(APP_ID, APP_NAME, work_dir).is_some_and(|s| matches!(s.state(), rusty_server::service::State::Running(_)))
 }
 
 /// Signature de l'exécutable, lue en arrière-plan au démarrage.
