@@ -5,6 +5,9 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+### Corrigé
+- Fenêtre du serveur, page Comptes : changement de mot de passe vérifiable. La longueur minimale est indiquée dans le champ, un message reste affiché (mot de passe changé et enregistré, ou cause de l'échec), et le fichier des comptes est relu pour confirmer que le serveur utilisera le nouveau mot de passe.
+
 ## [0.5.1] - 2026-12-06
 
 ### Ajouté

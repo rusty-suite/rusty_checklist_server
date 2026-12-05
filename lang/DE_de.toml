@@ -259,6 +259,9 @@ error_unknown = "Dieses Konto existiert nicht mehr."
 stopped = "Der Server ist gestoppt: niemand kann sich anmelden (Browser oder Client)."
 stopped_help = "Starten Sie ihn unten. Er startet bei jedem Öffnen dieses Fensters selbst; damit er ohne Fenster läuft (beim Start des Computers), installieren Sie den Dienstmodus."
 open_browser = "Im Browser öffnen"
+new_password_min = "Neues Passwort ({n} Zeichen oder mehr)"
+password_changed = "Passwort von {name} geändert und gespeichert: ab sofort zur Anmeldung verwenden."
+error_save_accounts = "Konten nicht gespeichert, nichts geändert"
 
 [web]
 lang = "de"

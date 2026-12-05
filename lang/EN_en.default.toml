@@ -259,6 +259,9 @@ error_unknown = "This account no longer exists."
 stopped = "The server is stopped: nobody can sign in (browser or client)."
 stopped_help = "Start it below. It starts by itself each time this window opens; to run it without the window (at computer startup), install the service mode."
 open_browser = "Open in the browser"
+new_password_min = "New password ({n} characters or more)"
+password_changed = "Password of {name} changed and saved: use it to sign in now."
+error_save_accounts = "Accounts not saved, nothing changed"
 
 [web]
 lang = "en"

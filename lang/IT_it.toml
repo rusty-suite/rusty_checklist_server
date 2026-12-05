@@ -259,6 +259,9 @@ error_unknown = "Questo account non esiste più."
 stopped = "Il server è fermo: nessuno può accedere (browser o client)."
 stopped_help = "Avvialo qui sotto. Si avvia da solo a ogni apertura di questa finestra; per farlo girare senza finestra (all'avvio del computer), installa la modalità servizio."
 open_browser = "Apri nel browser"
+new_password_min = "Nuova password ({n} caratteri o più)"
+password_changed = "Password di {name} cambiata e salvata: usala subito per accedere."
+error_save_accounts = "Account non salvati, nulla è cambiato"
 
 [web]
 lang = "it"

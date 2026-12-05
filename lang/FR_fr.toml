@@ -259,6 +259,9 @@ error_unknown = "Ce compte n'existe plus."
 stopped = "Le serveur est arrêté : personne ne peut se connecter (navigateur ou client)."
 stopped_help = "Démarrez-le ci-dessous. Il démarre seul à chaque ouverture de cette fenêtre ; pour qu'il tourne sans la fenêtre (au démarrage de l'ordinateur), installez le mode service."
 open_browser = "Ouvrir dans le navigateur"
+new_password_min = "Nouveau mot de passe ({n} caractères ou plus)"
+password_changed = "Mot de passe de {name} changé et enregistré : utilisez-le dès maintenant pour vous connecter."
+error_save_accounts = "Comptes non enregistrés, rien n'a changé"
 
 [web]
 lang = "fr"

@@ -28,6 +28,9 @@ pub struct ServerForm {
     pub folders_at: f64,
     /// Suppression d'un compte en cours (fenêtre de confirmation).
     pub delete_flow: Option<DeleteFlow>,
+    /// Résultat du dernier changement de mot de passe, affiché dans la carte des comptes
+    /// (réussite, texte) : une notification passe trop vite pour savoir ce qui a été fait.
+    pub notice: Option<(bool, String)>,
 }
 
 /// Suppression d'un compte : espace personnel à supprimer ou non, export, mot à recopier.
@@ -470,6 +473,9 @@ fn accounts(app: &mut App, ui: &mut egui::Ui) {
     let mut save = false;
     let mut error: Option<String> = None;
     let mut rename_account: Option<(String, String)> = None;
+    // Retour affiché dans la carte des comptes (voir `ServerForm::notice`).
+    let mut notice: Option<(bool, String)> = None;
+    let mut changed_password: Option<String> = None;
     let app_dir = app.work_dir.clone();
     {
         let Ok(mut acc) = app.accounts.write() else { return };
@@ -488,6 +494,9 @@ fn accounts(app: &mut App, ui: &mut egui::Ui) {
         ui_kit::card(ui, |ui| {
             if acc.accounts.is_empty() {
                 ui_kit::banner(ui, Tone::Info, &lang.t("server.no_account"), None);
+            }
+            if let Some((ok, text)) = form.notice.clone() {
+                ui_kit::banner(ui, if ok { Tone::Success } else { Tone::Error }, &text, None);
             }
             let mut delete = None;
             let names: Vec<String> = acc.accounts.iter().map(|a| a.name.clone()).collect();
@@ -521,15 +530,23 @@ fn accounts(app: &mut App, ui: &mut egui::Ui) {
                     // Nouveau mot de passe (le champ est propre à ce compte).
                     ui.horizontal_wrapped(|ui| {
                         let pw = form.passwords.entry(name.clone()).or_default();
-                        ui_kit::password_field(ui, pw, None, Some(&lang.t("server.new_password")));
+                        // Longueur minimale montrée dans le champ : un mot de passe trop court est
+                        // refusé (rien n'est changé), il faut le savoir avant de cliquer.
+                        let hint = lang.t("server.new_password_min").replace("{n}", &rusty_server::auth::MIN_PASSWORD.to_string());
+                        ui_kit::password_field(ui, pw, None, Some(&hint));
                         if ui_kit::button(ui, &lang.t("server.change_password"), ButtonKind::Secondary).clicked() {
-                            match rusty_server::auth::hash_password(pw) {
-                                Ok(h) if pw.chars().count() >= rusty_server::auth::MIN_PASSWORD => {
-                                    a.password_hash = h;
-                                    pw.clear();
-                                    save = true;
+                            if pw.chars().count() < rusty_server::auth::MIN_PASSWORD {
+                                notice = Some((false, lang.t("server.error_password")));
+                            } else {
+                                match rusty_server::auth::hash_password(pw) {
+                                    Ok(h) => {
+                                        a.password_hash = h;
+                                        pw.clear();
+                                        save = true;
+                                        changed_password = Some(name.clone());
+                                    }
+                                    Err(e) => notice = Some((false, e)),
                                 }
-                                _ => error = Some(lang.t("server.error_password")),
                             }
                         }
                     });
@@ -673,10 +690,27 @@ fn accounts(app: &mut App, ui: &mut egui::Ui) {
             });
         });
         if save {
-            if let Err(e) = acc.save(&app.work_dir) {
-                error = Some(e);
+            match acc.save(&app.work_dir) {
+                Err(e) => {
+                    // Fichier des comptes non écrit (droits, disque plein…) : rien n'a changé
+                    // pour le serveur ; la cause est montrée telle quelle.
+                    notice = Some((false, format!("{} : {e}", lang.t("server.error_save_accounts"))));
+                    error = Some(e);
+                }
+                Ok(()) => {
+                    // Vérifié en relisant le fichier : c'est lui que le serveur (ou le service)
+                    // utilise pour les connexions.
+                    if let Some(name) = &changed_password {
+                        let on_disk = crate::server::accounts::Accounts::load(&app.work_dir);
+                        let same = on_disk.find(name).map(|a| a.password_hash.clone()) == acc.find(name).map(|a| a.password_hash.clone());
+                        notice = Some(if same { (true, lang.t("server.password_changed").replace("{name}", name)) } else { (false, lang.t("server.error_save_accounts")) });
+                    }
+                }
             }
         }
+    }
+    if let Some(n) = notice {
+        app.server_form.notice = Some(n);
     }
     // Renommage hors du verrou des comptes (il touche aussi aux partages et aux dossiers).
     if let Some((old, new)) = rename_account {
