@@ -2136,7 +2136,7 @@ async fn api_browse(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
     // premier niveau du compte.
     if !tg.mine && tg.rel.is_empty() && !roots.iter().any(|r| r.is_empty()) {
         let entries = root_names(&roots).into_iter().map(|(path, name)| crate::protocol::RemoteEntry { path, name, is_dir: true, ..Default::default() }).collect();
-        return Json(crate::protocol::Browse { path: String::new(), entries, base }).into_response();
+        return Json(crate::protocol::Browse { path: String::new(), entries, base, can_create: false }).into_response();
     }
     let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
     let copies = copies_of(&st, &who);
@@ -2155,7 +2155,9 @@ async fn api_browse(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
             entries.push(remote_entry(&st, &who, &c));
         }
     }
-    Json(crate::protocol::Browse { path: tg.url_path(), entries, base }).into_response()
+    // Le client propose « Enregistrer ici » seulement où l'on peut créer (comme la page web).
+    let can_create = tg.store.resolve(&tg.rel).is_some_and(|d| d.is_dir()) && (tg.mine || access(&st, &who, &tg).create);
+    Json(crate::protocol::Browse { path: tg.url_path(), entries, base, can_create }).into_response()
 }
 
 /// Accueil du client : mes checklists (en cours et partagées avec moi).
