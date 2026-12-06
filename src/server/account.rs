@@ -136,14 +136,14 @@ pub async fn login_code(AxState(st): AxState<Arc<AppState>>, axum::extract::Conn
     });
     if accepted.is_none() {
         st.sessions.failed(ip);
-        log::warn!("Code de double authentification refusé depuis {ip}");
+        crate::activity!(st, "Code de double authentification refusé depuis {ip}");
         return (StatusCode::UNAUTHORIZED, Html(totp_html(&st, &f.token, Some(&(st.t)("web.totp_failed"))))).into_response();
     }
     if let Ok(mut p) = st.pending_logins.lock() {
         p.remove(&f.token);
     }
     st.sessions.succeeded(ip);
-    log::info!("Connexion de {who} depuis {ip} (double authentification)");
+    crate::activity!(st, "Connexion de {who} depuis {ip} (double authentification)");
     let (token, _) = st.sessions.create(who);
     let mut res = Redirect::to("/").into_response();
     if let Ok(v) = HeaderValue::from_str(&rusty_server::web::session_cookie(COOKIE, &token, st.https)) {
@@ -290,13 +290,13 @@ pub async fn account_form(AxState(st): AxState<Arc<AppState>>, headers: HeaderMa
                 acc.login(&who, &f.current).ok_or("password_current")?;
                 acc.set_password(&who, &f.password).map_err(|_| "password")?;
                 acc.save(&st.data_dir).map_err(|_| "io")?;
-                log::info!("{who} a changé son mot de passe");
+                crate::activity!(st, "{who} a changé son mot de passe");
                 Ok(())
             }
             "totp_on" => {
                 let now = rusty_server::totp::now();
                 let step = rusty_server::totp::verify(&f.secret, &f.code, now, None).ok_or("code")?;
-                log::info!("{who} a activé la double authentification");
+                crate::activity!(st, "{who} a activé la double authentification");
                 save_profile(&st, &who, |p| {
                     p.totp = Some(f.secret.trim().to_string());
                     p.totp_last = Some(step);
@@ -306,7 +306,7 @@ pub async fn account_form(AxState(st): AxState<Arc<AppState>>, headers: HeaderMa
                 let p = st.profiles.read().map(|p| p.get(&who)).unwrap_or_default();
                 let secret = p.totp.ok_or("code")?;
                 rusty_server::totp::verify(&secret, &f.code, rusty_server::totp::now(), p.totp_last).ok_or("code")?;
-                log::info!("{who} a désactivé la double authentification");
+                crate::activity!(st, "{who} a désactivé la double authentification");
                 save_profile(&st, &who, |p| {
                     p.totp = None;
                     p.totp_last = None;

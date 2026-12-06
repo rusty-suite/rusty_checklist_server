@@ -2,6 +2,7 @@
 //! droits par dossier, vue détaillée modifiable, vue résumé et travail à plusieurs.
 //!
 //! - [`account`] : espace compte (profil, double authentification) et notifications ;
+//! - [`activity`] : journal d'activité (qui a fait quoi), conservation et export compressé ;
 //! - [`accounts`] : comptes, groupes, droits par dossier ;
 //! - [`admin`] : administration à distance (API du client et page web, mêmes opérations) ;
 //! - [`backup`] : export / import chiffrés de la configuration des utilisateurs ;
@@ -17,6 +18,7 @@
 //! vient de `rusty_server` (kit de la suite).
 
 pub mod account;
+pub mod activity;
 pub mod accounts;
 pub mod admin;
 pub mod backup;
@@ -61,6 +63,9 @@ pub struct ServerSettings {
     /// fichiers. Le programme serveur démarre toujours à l'ouverture (voir `App::new`).
     #[serde(default)]
     pub auto_start: bool,
+    /// Journal d'activité : durée de conservation, export automatique.
+    #[serde(default)]
+    pub activity: activity::ActivitySettings,
     /// N'écouter que sur ce poste (127.0.0.1) : tests, sans fenêtre du pare-feu.
     #[serde(skip)]
     pub loopback_only: bool,
@@ -100,7 +105,7 @@ impl ServerSettings {
 
 impl Default for ServerSettings {
     fn default() -> Self {
-        Self { root: PathBuf::new(), mounts: Vec::new(), port: default_port(), machine_name: default_machine(), extra_names: Vec::new(), announce: true, auto_start: false, loopback_only: false }
+        Self { root: PathBuf::new(), mounts: Vec::new(), port: default_port(), machine_name: default_machine(), extra_names: Vec::new(), announce: true, auto_start: false, activity: Default::default(), loopback_only: false }
     }
 }
 
@@ -152,6 +157,7 @@ impl Server {
             profiles: RwLock::new(rusty_server::profile::Profiles::load(data_dir)),
             notes: std::sync::Mutex::new(rusty_server::notify::Notifications::load(data_dir)),
             pending_logins: Default::default(),
+            activity: activity::Activity::new(data_dir),
             t: texts,
         });
         let app = web::router(state.clone());
@@ -164,6 +170,7 @@ impl Server {
         let addr = SocketAddr::new(IpAddr::V4(ip), settings.port);
         let (cert, key) = (tls.cert_pem.clone().into_bytes(), tls.key_pem.clone().into_bytes());
         let h = handle.clone();
+        let data_dir_owned = data_dir.to_path_buf();
         let thread = std::thread::Builder::new()
             .name("rcl-server".into())
             .spawn(move || {
@@ -171,7 +178,23 @@ impl Server {
                     Ok(rt) => rt,
                     Err(e) => return log::error!("Serveur : environnement tokio : {e}"),
                 };
+                let activity_dir = data_dir_owned.clone();
                 rt.block_on(async move {
+                    // Journal d'activité : conservation et export automatique, au démarrage puis
+                    // chaque heure. Réglages relus à chaque fois (modifiables depuis la fenêtre,
+                    // même quand le serveur tourne en service).
+                    tokio::spawn(async move {
+                        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+                        loop {
+                            tick.tick().await;
+                            let dir = activity_dir.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let settings: crate::app::Settings = rusty_core::settings::load(&dir);
+                                activity::Activity::maintain(&activity::Activity::dir_of(&dir), &settings.server.activity);
+                            })
+                            .await;
+                        }
+                    });
                     // Comptes changés par un autre processus (fenêtre / service) : relus.
                     tokio::spawn(async move {
                         let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
