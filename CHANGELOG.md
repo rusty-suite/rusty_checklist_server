@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.8.0] - 2026-12-06
+
 ### Ajouté
 - API : date de modification de chaque élément et droit « Modifier les modèles » d'une liste (champs facultatifs : les clients plus anciens les ignorent), utilisés par le client v0.19 (colonne Modifié, « Éditer le modèle »).
 

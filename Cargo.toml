@@ -1,6 +1,6 @@
 [package]
 name = "rusty_checklist_server"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Rusty Checklist Server : dossiers de checklists partagés (vue web et client), comptes, groupes, droits, mode service"
