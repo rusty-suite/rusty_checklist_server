@@ -678,6 +678,11 @@ fn heavy_client_talks_to_a_real_server() {
         assert!(a.admin_view().unwrap().accounts.iter().any(|x| x.name == "tech"));
         let r = a.admin(&crate::protocol::AdminOp::SetRights { group: false, subject: "tech".into(), folder: "".into(), rights: vec!["read".into()] }).unwrap();
         assert!(r.error.is_none() && r.view.unwrap().accounts.iter().any(|x| x.name == "tech" && x.rights.contains_key("")));
+        // Cloche du client : le changement de droits fait par « chef » arrive à « tech ».
+        let feed = c.notifications().unwrap();
+        assert!(feed.unread >= 1 && feed.items.iter().any(|n| n.kind == "admin"), "{feed:?}");
+        c.notifications_read(None).unwrap();
+        assert_eq!(c.notifications().unwrap().unread, 0);
         // Enregistrer sur le serveur depuis le client : dans son espace (ouverte aussitôt),
         // jamais là où l'on ne peut pas créer.
         assert!(c.browse("~").unwrap().can_create && !c.browse("Equipe").unwrap().can_create);

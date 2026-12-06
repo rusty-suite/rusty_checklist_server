@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Bibliothèque commune avec le client (dépôt rusty_checklist, crates/checklist_core), révision épinglée
-checklist_core = { git = "https://github.com/rusty-suite/rusty_checklist", rev = "21c8f651a39ac126dfe425ee268d519510f3f764" }
+checklist_core = { git = "https://github.com/rusty-suite/rusty_checklist", rev = "09b3c7293bf3b0977128d1d5e6feb14d70a54126" }
 eframe = { version = "0.31", features = ["default"] }
 egui = "0.31"
 # Charte Rusty Suite : thème, composants, logo, langues, mise à jour (version épinglée)
