@@ -166,8 +166,11 @@ impl Server {
         let mut accounts_watch = accounts::Watcher::new(data_dir);
         let keep = state.clone();
         let handle = axum_server::Handle::new();
-        let ip = if settings.loopback_only { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
-        let addr = SocketAddr::new(IpAddr::V4(ip), settings.port);
+        // Ports ouverts ICI, avant de dire que le serveur tourne : un port déjà pris par un autre
+        // programme (par exemple un ancien Rusty Checklist) est une erreur montrée tout de suite.
+        // Avant, l'erreur restait dans le fil du serveur : la fenêtre affichait « en marche »
+        // et les connexions arrivaient sur l'autre programme (mot de passe refusé).
+        let listeners = listen(settings.port, settings.loopback_only)?;
         let (cert, key) = (tls.cert_pem.clone().into_bytes(), tls.key_pem.clone().into_bytes());
         let h = handle.clone();
         let data_dir_owned = data_dir.to_path_buf();
@@ -219,8 +222,18 @@ impl Server {
                         Ok(c) => c,
                         Err(e) => return log::error!("Serveur : certificat : {e}"),
                     };
-                    if let Err(e) = axum_server::bind_rustls(addr, config).handle(h).serve(app.into_make_service_with_connect_info::<SocketAddr>()).await {
-                        log::error!("Serveur arrêté : {e}");
+                    // Une écoute par famille d'adresses (IPv4, IPv6), même arrêt pour toutes.
+                    let mut serving = Vec::new();
+                    for listener in listeners {
+                        let (app, config, h) = (app.clone(), config.clone(), h.clone());
+                        serving.push(tokio::spawn(async move {
+                            if let Err(e) = axum_server::from_tcp_rustls(listener, config).handle(h).serve(app.into_make_service_with_connect_info::<SocketAddr>()).await {
+                                log::error!("Serveur arrêté : {e}");
+                            }
+                        }));
+                    }
+                    for s in serving {
+                        let _ = s.await;
                     }
                 });
             })
@@ -283,3 +296,33 @@ fn load_shares(data_dir: &Path, mounts: &[store::Mount]) -> shares::Shares {
 
 #[cfg(test)]
 mod tests;
+
+/// Ouvre le port d'écoute en IPv4 et, si le système le permet, en IPv6.
+///
+/// IPv6 compte : sur la machine du serveur, son propre nom (`last-help`, `last-help.local`) est
+/// souvent traduit d'abord en adresse IPv6 ; sans écoute IPv6, le navigateur pouvait arriver
+/// sur un autre programme. IPv6 seul (`only_v6`) : l'écoute IPv4 reste séparée et identique
+/// sur tous les systèmes. Erreur si le port IPv4 est déjà pris ; IPv6 absent : IPv4 seul.
+fn listen(port: u16, loopback_only: bool) -> Result<Vec<std::net::TcpListener>, String> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let v4 = SocketAddr::new(IpAddr::V4(if loopback_only { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED }), port);
+    let first = std::net::TcpListener::bind(v4).map_err(|e| format!("port {port} : {e}"))?;
+    first.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let mut out = vec![first];
+    let v6_ip = if loopback_only { std::net::Ipv6Addr::LOCALHOST } else { std::net::Ipv6Addr::UNSPECIFIED };
+    let v6 = (|| -> std::io::Result<std::net::TcpListener> {
+        let s = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+        s.set_only_v6(true)?;
+        s.bind(&SocketAddr::new(IpAddr::V6(v6_ip), port).into())?;
+        s.listen(1024)?;
+        s.set_nonblocking(true)?;
+        Ok(s.into())
+    })();
+    match v6 {
+        Ok(l) => out.push(l),
+        // Port IPv6 pris par un autre programme : même problème qu'en IPv4, refusé.
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(format!("port {port} (IPv6) : {e}")),
+        Err(e) => log::info!("Écoute IPv6 indisponible ({e}) : IPv4 seulement"),
+    }
+    Ok(out)
+}

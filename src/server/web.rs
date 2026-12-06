@@ -241,7 +241,8 @@ fn login_html(st: &AppState, error: Option<&str>, username: &str) -> String {
          <input id=\"username\" name=\"username\" type=\"text\" value=\"{name}\" autocomplete=\"username\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\" required maxlength=\"64\" autofocus>\
          <label for=\"password\">{pass}</label>\
          <input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required maxlength=\"256\">\
-         <button type=\"submit\" class=\"primary\">{go}</button></form>",
+         <button type=\"submit\" class=\"primary\">{go}</button><p class=\"muted server-id\">{server_id}</p></form>",
+        server_id = esc(&format!("{} {}", crate::app::APP_NAME, crate::app::VERSION)),
         name = esc(username),
         title = esc(&t("web.login")),
         user = esc(&t("web.user")),

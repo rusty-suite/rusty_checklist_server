@@ -5,6 +5,12 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+### Ajouté
+- Page de connexion : nom et version du serveur qui répond.
+
+### Corrigé
+- **Connexion refusée sur la machine du serveur avec son nom** (correcte avec l'adresse IP) : le port d'écoute était ouvert en arrière-plan ; s'il était déjà pris par un autre programme (par exemple un ancien Rusty Checklist), la fenêtre affichait quand même « en marche » et les connexions arrivaient sur l'autre programme. Les ports sont maintenant ouverts avant (erreur claire « port déjà utilisé »), en IPv4 **et en IPv6** (le nom de la machine est souvent traduit en IPv6 sur elle-même).
+
 ## [0.6.0] - 2026-12-06
 
 ### Ajouté
