@@ -137,11 +137,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/notifications", get(super::account::api_notifications))
         .route("/api/notifications/read", post(super::account::api_notifications_read))
         .route("/static/bell.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], rusty_server::notify::BELL_JS) }))
+        .route("/static/avatar.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], rusty_server::profile::AVATAR_JS) }))
         .route("/admin", get(admin_page).post(admin_form))
         .route("/s", get(search_page))
         .route("/static/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
         .route("/static/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], format!("{STYLE_CSS}
-{}", rusty_server::notify::BELL_CSS)) }))
+{}
+{}", rusty_server::notify::BELL_CSS, rusty_server::profile::AVATAR_CSS)) }))
         .route("/static/logo.svg", get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], LOGO_SVG) }))
         .route("/static/favicon.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], FAVICON_PNG) }))
         .with_state(state)

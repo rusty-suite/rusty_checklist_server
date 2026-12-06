@@ -1156,6 +1156,9 @@ async fn account_space_two_factor_avatar_and_notifications() {
     let (status, _, page) = call(&f.app, get("/account", &alice)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("rs-bell") && page.contains("href=\"/account\"") && page.contains("/static/bell.js"));
+    // Image de profil : zone de dépôt du kit et son script.
+    assert!(page.contains("rs-avatar-drop") && page.contains("/static/avatar.js"));
+    assert_eq!(call(&f.app, get("/static/avatar.js", &alice)).await.0, StatusCode::OK);
     // E-mail.
     let (_, h, _) = call(&f.app, form("/account", &alice, &format!("csrf={csrf}&op=email&email=pas-une-adresse"))).await;
     assert_eq!(h.get(header::LOCATION).unwrap(), "/account?err=email");

@@ -5,6 +5,9 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+### Modifié
+- Mon compte : l'image de profil s'affiche en grand, se change par **glisser-déposer** ou par un bouton de la charte (la zone change d'aspect quand un fichier est glissé dessus) et se met à jour aussitôt, sans recharger la page. Cloche : panneau et menu « Tout marquer comme lu » n'apparaissent plus l'un sur l'autre (kit v0.15.1).
+
 ### Ajouté
 - Page de connexion : nom et version du serveur qui répond.
 

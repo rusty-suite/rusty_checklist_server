@@ -181,15 +181,12 @@ pub async fn account_page(AxState(st): AxState<Arc<AppState>>, headers: HeaderMa
     } else if !q.ok.is_empty() {
         body.push_str(&format!("<p class=\"msg\">{}</p>", esc(&t("account.saved"))));
     }
-    // Image de profil.
-    let img = if has_avatar { format!("<img class=\"avatar big\" src=\"/account/avatar/{}\" alt=\"\">", rusty_server::web::enc(&who)) } else { String::new() };
+    // Image de profil : zone du kit (image actuelle, bouton, glisser-déposer, envoi immédiat).
+    let avatar_texts = rusty_server::profile::AvatarTexts { pick: &t("account.avatar_pick"), hint: &t("account.avatar_hint"), ok: &t("account.avatar_saved"), err_type: &t("account.err_avatar"), err_size: &t("account.err_avatar_size") };
+    let zone = rusty_server::profile::avatar_drop_html("/account/avatar", &format!("/account/avatar/{}", rusty_server::web::enc(&who)), has_avatar, &csrf, &avatar_texts);
     body.push_str(&format!(
-        "<section class=\"card admin\"><strong>{title}</strong><div class=\"row\">{img}<span class=\"muted\">{help}</span></div>\
-         <form method=\"post\" action=\"/account/avatar\" enctype=\"multipart/form-data\" class=\"row\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><input type=\"file\" name=\"image\" accept=\"image/png,image/jpeg,image/webp\" required> <button>{send}</button></form>{remove}</section>",
+        "<section class=\"card admin\"><strong>{title}</strong>{zone}{remove}</section><script src=\"/static/avatar.js\" defer></script>",
         title = esc(&t("account.avatar")),
-        help = esc(&t("account.avatar_help")),
-        csrf = esc(&csrf),
-        send = esc(&t("account.save")),
         remove = if has_avatar { format!("<form method=\"post\" action=\"/account\" class=\"row\">{}<button>{}</button></form>", hidden("avatar_remove"), esc(&t("account.avatar_remove"))) } else { String::new() },
     ));
     // E-mail.
