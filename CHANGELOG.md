@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.6.0] - 2026-12-06
+
 ### Ajouté
 - **Journal d'activité** (page Serveur) : qui a fait quoi, et quand — connexions et refus, double authentification, déconnexions, modifications, créations, suppressions, partages, administration, changements de compte —, un fichier par jour. **Durée de conservation** réglable (365 jours par défaut, les jours plus anciens sont supprimés), **export compressé (.zip)** automatique tous les X jours dans un dossier choisi, ou à la demande. Réglages relus chaque heure : ils s'appliquent aussi au mode service, sans redémarrage.
 
