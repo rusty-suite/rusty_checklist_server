@@ -198,3 +198,49 @@ label.confirm { display: inline-flex; align-items: center; gap: 6px; margin-righ
 .avatar.big { width: 72px; height: 72px; }
 .qr { display: inline-block; background: #fff; padding: 8px; border-radius: 8px; line-height: 0; }
 .qr svg { width: 180px; height: 180px; }
+
+/* ── Explorateur (charte 12, même logique que le client) ──────────────────────
+   Colonne d'accès rapide et de dossiers, puis tableau : nom, nature, progression, date. */
+:root {
+  --info-bg: #0e2624; --info-border: #1c5f58; --rust-bg: #2a1a0e; --rust-border: #7c3d12; --rust-text: #fdba74;
+  --ok-bg: #0f2a1c; --ok-border: #1f6b3e; --ok-text: #86efac;
+}
+main:has(.explorer) { max-width: 1280px; }
+.explorer { display: grid; grid-template-columns: 232px 1fr; gap: 24px; align-items: start; }
+.xtree { position: sticky; top: 12px; display: grid; gap: 2px; }
+.xtree h4 { margin: 14px 0 6px; font-size: .72em; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.xrow { display: flex; align-items: center; gap: 8px; padding: 5px 8px 5px calc(8px + var(--depth, 0) * 18px); border-radius: 6px; color: var(--muted); text-decoration: none; border-left: 3px solid transparent; }
+.xrow:hover { background: var(--raised); color: var(--text); }
+.xrow.active { background: var(--raised); color: var(--text); font-weight: 600; border-left-color: var(--rust); }
+.xico { width: 16px; height: 16px; flex: 0 0 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.xico.folder { stroke: var(--rust); }
+.xhead { display: flex; align-items: baseline; gap: 12px; margin: 4px 0 12px; }
+.xhead h1 { margin: 0; }
+table.files { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+table.files th { text-align: left; font-weight: 400; font-size: .82em; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--border); }
+table.files td { padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+table.files tr:last-child td { border-bottom: 0; }
+table.files tr.xentry { cursor: pointer; }
+table.files tr.xentry:hover td { background: var(--raised); }
+table.files .ico { width: 22px; height: 22px; flex: none; }
+table.files a.name { color: var(--text); font-weight: 600; text-decoration: none; display: block; }
+table.files small { display: block; }
+table.files small.mono { display: inline; }
+table.files .acts { text-align: right; white-space: nowrap; }
+table.files .acts form, table.files .acts .button { display: inline-flex; margin-left: 6px; }
+.ico-col { width: 36px; } .prog-col { width: 130px; } .date-col { width: 100px; }
+.mono { font-family: ui-monospace, "JetBrains Mono", monospace; font-size: .85em; }
+.mini { display: inline-block; width: 52px; height: 6px; background: var(--raised); border-radius: 3px; overflow: hidden; vertical-align: middle; margin-right: 6px; }
+.mini span { display: block; height: 100%; background: var(--ok); }
+a.button { display: inline-block; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--raised); color: var(--text); text-decoration: none; }
+a.button:hover { border-color: var(--rust); }
+/* Badges de nature : toujours le mot, jamais la couleur seule. */
+.badge { text-transform: uppercase; font-weight: 600; font-size: .7em; letter-spacing: .02em; padding: 2px 8px; }
+.badge.template { background: var(--info-bg); border-color: var(--info-border); color: var(--teal); }
+.badge.mine { background: var(--rust-bg); border-color: var(--rust-border); color: var(--rust-text); }
+.badge.shared { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok-text); }
+@media (max-width: 760px) {
+  .explorer { grid-template-columns: 1fr; }
+  .xtree { position: static; }
+  .prog-col, .date-col, table.files td:nth-child(4), table.files td:nth-child(5) { display: none; }
+}

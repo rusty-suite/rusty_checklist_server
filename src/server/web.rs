@@ -32,6 +32,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, RwLock};
 
 pub(super) const COOKIE: &str = "rcl_session";
+mod explorer;
+
 const APP_JS: &str = include_str!("static/app.js");
 const STYLE_CSS: &str = include_str!("static/style.css");
 /// Logo du programme (vue web : en-tête, page de connexion, animation d'ouverture) et icône d'onglet.
@@ -616,7 +618,7 @@ fn shared_tree_card(st: &AppState, who: &str, copies: &super::copies::Copies, sh
             let state = if t.mine { CardState::Progress } else { CardState::Shared };
             Some(Card { url, name: stem_of(rel), sub: String::new(), progress, state, modified: modified_of(t.store.resolve(&t.rel)) })
         }
-        None => Some(Card { url: rel.to_string(), name: stem_of(rel), sub: String::new(), progress: None, state: CardState::Start, modified: 0 }),
+        None => Some(Card { url: rel.to_string(), name: stem_of(rel), sub: String::new(), progress, state: CardState::Start, modified: modified_of(st.store.resolve(rel)) }),
     }
 }
 
@@ -768,33 +770,28 @@ fn badge(t: &dyn Fn(&str) -> String, mine: bool, shared: bool) -> String {
 }
 
 
-fn folder_card(url: &str, name: &str) -> String {
-    format!("<a class=\"card entry dir\" href=\"/f/{}\">{ICON_FOLDER}<div class=\"body\"><strong>{}</strong></div></a>", path_url(url), esc(name))
-}
-
 async fn home(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
     let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
     let t = &st.t;
     let first_visit = !headers.get(header::COOKIE).and_then(|c| c.to_str().ok()).is_some_and(|c| rusty_server::web::cookie_value(c, SPLASH_COOKIE).is_some());
-    let mut body = format!("<h1>{}</h1>", esc(&t("web.my_checklists")));
+    // Explorateur (même logique que le client) : mes listes, puis celles où l'on m'a invité ;
+    // les dossiers du serveur sont dans la colonne de gauche.
     let mine = my_lists(&st, &who);
-    let grid = |cards: &[Card]| -> String { format!("<div class=\"grid\">{}</div>", cards.iter().map(|c| card_html(&st, &who, c)).collect::<String>()) };
-    if mine.progress.is_empty() {
-        body.push_str(&format!("<p class=\"msg\">{}</p>", esc(&t("web.no_mine"))));
-    } else {
-        body.push_str(&grid(&mine.progress));
-    }
+    let rows = |cards: &[Card]| -> String { cards.iter().map(|c| explorer::card_row(&st, &who, c, &csrf)).collect() };
+    let table = if mine.progress.is_empty() { format!("<p class=\"msg\">{}</p>", esc(&t("web.no_mine"))) } else { explorer::table(&st, &rows(&mine.progress)) };
+    // Mes partages : où l'on m'a invité (par qui), puis ce que j'ai partagé (avec qui).
+    let mut extra = String::new();
     if !mine.invited.is_empty() || !mine.by_me.is_empty() {
-        body.push_str(&format!("<h2>{}</h2>", esc(&t("web.my_shares"))));
+        extra.push_str(&format!("<h2>{}</h2>", esc(&t("web.my_shares"))));
         if !mine.invited.is_empty() {
-            body.push_str(&format!("<h3>{}</h3>{}", esc(&t("web.invited_me")), grid(&mine.invited)));
+            extra.push_str(&format!("<h3>{}</h3>{}", esc(&t("web.invited_me")), explorer::table(&st, &rows(&mine.invited))));
         }
         if !mine.by_me.is_empty() {
-            body.push_str(&format!("<h3>{}</h3>{}", esc(&t("web.invited_by_me")), grid(&mine.by_me)));
+            extra.push_str(&format!("<h3>{}</h3>{}", esc(&t("web.invited_by_me")), explorer::table(&st, &rows(&mine.by_me))));
         }
     }
-    body.push_str(&format!("<h2>{}</h2>", esc(&t("web.start_checklist"))));
-    body.push_str(&folder_html(&st, &who, ""));
+    let info = t("web.count").replace("{n}", &mine.progress.len().to_string());
+    let body = explorer::layout(&st, &who, &explorer::Place::Home, &explorer::Content { crumbs: "", title: &t("web.my_checklists"), info: &info, table: &table, extra: &extra });
     let mut res = Html(page_full(&st, &t("web.home"), &who, &body, Some(&csrf), first_visit)).into_response();
     if first_visit {
         let secure = if st.https { "; Secure" } else { "" };
@@ -808,29 +805,6 @@ async fn home(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Respon
 /// Chemin relatif → adresse (chaque segment encodé ; `~` gardé tel quel).
 fn path_url(p: &str) -> String {
     p.split('/').map(|s| if s == "~" { "~".to_string() } else { enc(s) }).collect::<Vec<_>>().join("/")
-}
-
-/// Cartes d'un dossier partagé : dossiers puis listes, selon les droits du compte.
-fn folder_html(st: &AppState, who: &str, path: &str) -> String {
-    let t = &st.t;
-    let entries = st.store.list_dir(path).unwrap_or_default();
-    let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
-    let copies = copies_of(st, who);
-    let (mut dirs, mut lists) = (String::new(), String::new());
-    for e in entries {
-        // Un dossier est montré s'il contient au moins un élément accessible ; une liste, si elle est lisible.
-        if e.is_dir {
-            if !perms(st, who, &e.path).is_empty() {
-                dirs.push_str(&folder_card(&e.path, &e.name));
-            }
-        } else if let Some(c) = shared_tree_card(st, who, &copies, &shares, &e.path, e.progress) {
-            lists.push_str(&card_html(st, who, &c));
-        }
-    }
-    if dirs.is_empty() && lists.is_empty() {
-        return format!("<p class=\"msg\">{}</p>", esc(&t("web.empty_folder")));
-    }
-    format!("<div class=\"grid\">{dirs}{lists}</div>")
 }
 
 /// Accès direct : dossiers de premier niveau du compte (`[""]` : toute l'arborescence).
@@ -906,40 +880,58 @@ async fn folder(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath
         return forbidden(&st);
     }
     let t = &st.t;
-    let mut body = breadcrumb(&st, &who, &tg.rel, tg.mine);
     let roots = visible_roots(&st, &who);
     let direct = !tg.mine && tg.rel.is_empty() && !roots.iter().any(|r| r.is_empty());
+    let mut rows = String::new();
+    let mut extra = String::new();
     if tg.mine && tg.rel.is_empty() {
         // « Mes listes » : les miennes, en cours ou que j'ai partagées (elles restent les miennes),
         // puis celles où l'on m'a invité.
         let lists = my_lists(&st, &who);
-        let grid = |cards: &[Card]| -> String { format!("<div class=\"grid\">{}</div>", cards.iter().map(|c| card_html(&st, &who, c)).collect::<String>()) };
-        let own: Vec<Card> = lists.progress.into_iter().chain(lists.by_me).collect();
-        body.push_str(&if own.is_empty() { format!("<p class=\"msg\">{}</p>", esc(&t("web.no_mine"))) } else { grid(&own) });
+        rows = lists.progress.iter().chain(&lists.by_me).map(|c| explorer::card_row(&st, &who, c, &csrf)).collect();
         if !lists.invited.is_empty() {
-            body.push_str(&format!("<h2>{}</h2>{}", esc(&t("web.invited_me")), grid(&lists.invited)));
+            let invited: String = lists.invited.iter().map(|c| explorer::card_row(&st, &who, c, &csrf)).collect();
+            extra.push_str(&format!("<h2>{}</h2>{}", esc(&t("web.invited_me")), explorer::table(&st, &invited)));
         }
     } else if tg.mine {
-        let entries = tg.store.list_dir(&tg.rel).unwrap_or_default();
         let copies = copies_of(&st, &who);
-        let cards: String = entries
-            .iter()
-            .map(|e| {
-                if e.is_dir {
-                    folder_card(&format!("~/{}", e.path), &e.name)
-                } else {
-                    card_html(&st, &who, &Card { url: format!("~/{}", e.path), name: mine_name(&copies, &e.path), sub: mine_sub(&st, &copies, &e.path), progress: e.progress, state: CardState::Progress, modified: 0 })
-                }
-            })
-            .collect();
-        body.push_str(&if cards.is_empty() { format!("<p class=\"msg\">{}</p>", esc(&t("web.no_mine"))) } else { format!("<div class=\"grid\">{cards}</div>") });
+        for e in tg.store.list_dir(&tg.rel).unwrap_or_default() {
+            if e.is_dir {
+                rows.push_str(&explorer::folder_row(&st, &format!("~/{}", e.path), &e.name));
+            } else {
+                let c = Card { url: format!("~/{}", e.path), name: mine_name(&copies, &e.path), sub: mine_sub(&st, &copies, &e.path), progress: e.progress, state: CardState::Progress, modified: modified_of(tg.store.resolve(&e.path)) };
+                rows.push_str(&explorer::card_row(&st, &who, &c, &csrf));
+            }
+        }
     } else if direct {
         // Racine sans droit : seulement les dossiers où le compte a un droit, en premier niveau.
-        let cards: String = root_names(&roots).iter().map(|(path, name)| folder_card(path, name)).collect();
-        body.push_str(&if cards.is_empty() { format!("<p class=\"msg\">{}</p>", esc(&t("web.empty_folder"))) } else { format!("<div class=\"grid\">{cards}</div>") });
+        rows = root_names(&roots).iter().map(|(path, name)| explorer::folder_row(&st, path, name)).collect();
     } else {
-        body.push_str(&folder_html(&st, &who, &tg.rel));
+        // Dossiers montrés s'ils contiennent un élément accessible ; listes, si elles sont lisibles.
+        let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
+        let copies = copies_of(&st, &who);
+        let (mut dirs, mut lists) = (String::new(), String::new());
+        for e in st.store.list_dir(&tg.rel).unwrap_or_default() {
+            if e.is_dir {
+                if !perms(&st, &who, &e.path).is_empty() {
+                    dirs.push_str(&explorer::folder_row(&st, &e.path, &e.name));
+                }
+            } else if let Some(c) = shared_tree_card(&st, &who, &copies, &shares, &e.path, e.progress) {
+                lists.push_str(&explorer::card_row(&st, &who, &c, &csrf));
+            }
+        }
+        rows = dirs + &lists;
     }
+    let count = rows.matches("<tr class=\"xentry").count();
+    let mut info = t("web.count").replace("{n}", &count.to_string());
+    if a.create && !tg.mine {
+        info = format!("{info} · {}", t("web.right_create"));
+    }
+    let crumbs = if tg.mine { breadcrumb(&st, &who, &tg.rel, true) } else { explorer::crumbs(&st, &who, &tg.rel) };
+    let place = if tg.mine { explorer::Place::Mine } else { explorer::Place::Folder(tg.rel.clone()) };
+    let title_text = if tg.rel.is_empty() { t(if tg.mine { "web.my_lists" } else { "web.folders" }) } else { tg.rel.rsplit('/').next().unwrap_or(&tg.rel).to_string() };
+    let table = if rows.is_empty() && tg.mine { format!("<p class=\"msg\">{}</p>", esc(&t("web.no_mine"))) } else { explorer::table(&st, &rows) };
+    let mut body = String::new();
     if !tg.mine && !tg.rel.is_empty() && !tg.store.is_mount_point(&tg.rel) && perms(&st, &who, &tg.rel).allows(Right::Manage) {
         body.push_str(&format!("<div class=\"actions\">{}</div>", danger_form(&st, "/api/remove", &csrf, &tg.rel, &t("web.remove_folder"))));
     }
@@ -962,8 +954,11 @@ async fn folder(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath
             list = esc(&t(if tg.mine { "web.new_list" } else { "web.new_template" })),
         ));
     }
-    let title = if tg.rel.is_empty() { t(if tg.mine { "web.my_lists" } else { "web.folders" }) } else { tg.rel.clone() };
-    Html(page(&st, &title, &who, &body, Some(&csrf))).into_response()
+    // Formulaires (supprimer le dossier, importer, créer) sous le tableau.
+    let forms = std::mem::take(&mut body);
+    let below = format!("{extra}{forms}");
+    let body = explorer::layout(&st, &who, &place, &explorer::Content { crumbs: &crumbs, title: &title_text, info: &info, table: &table, extra: &below });
+    Html(page(&st, &title_text, &who, &body, Some(&csrf))).into_response()
 }
 
 async fn summary(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -2068,6 +2063,7 @@ fn remote_entry(st: &AppState, who: &str, c: &Card) -> crate::protocol::RemoteEn
         can_rename: r.rename,
         can_leave: r.leave,
         can_remove: r.remove,
+        modified: (c.modified > 0).then_some(c.modified),
     }
 }
 
@@ -2233,7 +2229,7 @@ async fn api_list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query
         }
     }
     let name = if tg.mine { copies_of(&st, &who).display_name(&tg.rel) } else if a.shared { st.shares.read().map(|s| shared_name(&s, &tg.rel)).unwrap_or_default() } else { stem_of(&tg.rel) };
-    Json(crate::protocol::ListData { path: url, text, version, shared: a.shared, mine: tg.mine, fill: a.fill, copy: a.copy, name }).into_response()
+    Json(crate::protocol::ListData { path: url, text, version, shared: a.shared, mine: tg.mine, fill: a.fill, copy: a.copy, name, edit_template: a.edit_template }).into_response()
 }
 
 /// Événements en direct (Server-Sent Events) d'une liste : modifications faites par les autres.

@@ -289,7 +289,7 @@ async fn templates_are_copied_never_changed() {
     // L'accueil montre la checklist de travail sous son propre nom (modèle + date), avec le
     // modèle d'origine en précision, jamais l'identifiant.
     let (_, _, home) = call(&f.app, get("/", &cookie)).await;
-    assert!(home.contains(&first) && home.contains("web.badge_mine") && home.contains(&format!("<strong>{}</strong>", working("visite"))) && home.contains("web.from_template") && !home.contains(&format!(">{copy}<")), "{home}");
+    assert!(home.contains(&first) && home.contains("web.nature_mine") && home.contains(&format!(">{}</a>", working("visite"))) && home.contains("web.from_template") && !home.contains(&format!(">{copy}<")), "{home}");
     let (_, _, page) = call(&f.app, get(&first, &cookie)).await;
     assert!(page.contains("web.view_template") && page.contains("web.explain_my_list"));
 }
@@ -340,7 +340,7 @@ async fn inviting_turns_my_list_into_a_shared_one_and_never_changes_the_template
     // Alice la voit dans « Mes checklists », sous le nom du modèle, et la remplit.
     let (alice, acsrf) = login(&f.app, "alice").await;
     let (_, _, home) = call(&f.app, get("/", &alice)).await;
-    assert!(home.contains(&shared_url) && home.contains(&format!("<strong>{}</strong>", working("visite"))) && home.contains("web.badge_shared"), "{home}");
+    assert!(home.contains(&shared_url) && home.contains(&format!(">{}</a>", working("visite"))) && home.contains("web.nature_shared"), "{home}");
     let rel = shared_url.trim_start_matches("/l/").replace("%2E", ".").replace("%2D", "-");
     let fill = format!(r#"{{"path":"{rel}","line":1,"state":"done","expect_state":"progress"}}"#);
     let (status, _, json) = call(&f.app, edit(&alice, Some(&acsrf), &fill)).await;
@@ -352,7 +352,7 @@ async fn inviting_turns_my_list_into_a_shared_one_and_never_changes_the_template
     assert!(!folder.contains(&shared_url));
     // Le dossier montre le modèle « à commencer » au lecteur, et sa liste partagée à Chef.
     let (_, _, cfolder) = call(&f.app, get("/f/Clients", &chef)).await;
-    assert!(cfolder.contains(&shared_url) && cfolder.contains("web.badge_shared"), "{cfolder}");
+    assert!(cfolder.contains(&shared_url) && cfolder.contains("web.nature_shared"), "{cfolder}");
 }
 
 #[tokio::test]
@@ -368,8 +368,8 @@ async fn mounted_folders_and_cards() {
     let f = fixture("mounts");
     let (alice, _) = login(&f.app, "alice").await;
     let (_, _, root) = call(&f.app, get("/f", &alice)).await;
-    // Dossiers et listes en cartes distinctes ; « Technique » est un dossier virtuel.
-    assert!(root.contains("class=\"card entry dir\" href=\"/f/Technique\"") && root.contains("ico folder"), "{root}");
+    // Dossiers et listes en rangées distinctes ; « Technique » est un dossier virtuel.
+    assert!(root.contains("class=\"xentry dir\" data-href=\"/f/Technique\"") && root.contains("ico folder"), "{root}");
     assert!(!root.contains("Interne"), "dossier sans droit caché");
     let (_, _, tech) = call(&f.app, get("/f/Technique/Audits", &alice)).await;
     assert!(tech.contains("ico list") && tech.contains("reseau"), "{tech}");
@@ -809,7 +809,7 @@ async fn owner_is_shown_admins_only_by_role_are_hidden_and_lists_can_be_renamed(
     let (status, _, _) = call(&f.app, form("/api/rename", &chef, &format!("csrf={ccsrf}&path=~%2F{copy}&name=Visite+ACME"))).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let (_, _, home) = call(&f.app, get("/", &chef)).await;
-    assert!(home.contains("<strong>Visite ACME</strong>"), "{home}");
+    assert!(home.contains(">Visite ACME</a>"), "{home}");
     assert!(f.root.join("Clients/visite.md").exists());
     let (_, _, page) = call(&f.app, get(&format!("/l/~/{copy}"), &chef)).await;
     assert!(page.contains("web.owner") && page.contains("action=\"/api/rename\""), "{page}");
@@ -833,7 +833,7 @@ async fn owner_is_shown_admins_only_by_role_are_hidden_and_lists_can_be_renamed(
     let rename = |c: &str, csrf: &str| form("/api/rename", c, &format!("csrf={csrf}&path={}&name=Autre", rel.replace('/', "%2F")));
     assert_eq!(call(&f.app, rename(&bob, &bcsrf)).await.0, StatusCode::FORBIDDEN);
     assert_eq!(call(&f.app, rename(&chef, &ccsrf)).await.0, StatusCode::SEE_OTHER);
-    assert!(call(&f.app, get("/", &bob)).await.2.contains("<strong>Autre</strong>"));
+    assert!(call(&f.app, get("/", &bob)).await.2.contains(">Autre</a>"));
     // Un modèle ne se renomme pas depuis le web.
     let tpl = form("/api/rename", &chef, &format!("csrf={ccsrf}&path=Clients%2Fvisite.md&name=x"));
     assert_eq!(call(&f.app, tpl).await.0, StatusCode::FORBIDDEN);
