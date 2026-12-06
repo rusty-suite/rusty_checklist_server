@@ -1,6 +1,6 @@
 [package]
 name = "rusty_checklist_server"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Rusty Checklist Server : dossiers de checklists partagés (vue web et client), comptes, groupes, droits, mode service"
@@ -17,16 +17,18 @@ checklist_core = { git = "https://github.com/rusty-suite/rusty_checklist", rev =
 eframe = { version = "0.31", features = ["default"] }
 egui = "0.31"
 # Charte Rusty Suite : thème, composants, logo, langues, mise à jour (version épinglée)
-rusty_ui = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.15.0" }
-rusty_core = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.15.0" }
+rusty_ui = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.15.1" }
+rusty_core = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.15.1" }
 # Mode serveur : socle commun (HTTPS, comptes, sessions, mDNS, sécurité web) et serveur HTTP.
-rusty_server = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.15.0" }
+rusty_server = { git = "https://github.com/rusty-suite/rusty_kit", tag = "v0.15.1" }
 axum = { version = "0.8", features = ["multipart"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 serde_json = "1"
+# Écoute IPv6 séparée (IPV6_V6ONLY), en plus d'IPv4.
+socket2 = "0.5"
 # Export compressé du journal d'activité (.zip).
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # Double authentification : code QR (SVG) de l'adresse à scanner.

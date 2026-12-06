@@ -689,6 +689,17 @@ fn heavy_client_talks_to_a_real_server() {
         assert!(c.list(&path).unwrap().text.contains("- [ ] Porte"));
         assert!(matches!(c.create_list("Equipe", "Interdit", "# X
 "), Err(RemoteError::Forbidden)));
+        // Port déjà pris : le second serveur refuse de démarrer (au lieu de se dire « en marche »
+        // pendant que les connexions arrivent sur le premier).
+        let dir2 = dir.join("second");
+        std::fs::create_dir_all(dir2.join("listes")).unwrap();
+        let s2 = super::ServerSettings { mounts: vec![Mount { at: String::new(), path: dir2.join("listes") }], port: 18447, loopback_only: true, announce: false, machine_name: "rcl-second".into(), ..Default::default() };
+        let err = super::Server::start(&s2, &dir2, Arc::new(RwLock::new(Accounts::default())), Arc::new(|k: &str| k.to_string())).err().expect("port déjà pris");
+        assert!(err.contains("18447"), "{err}");
+        // Écoute IPv6 aussi (nom de la machine souvent traduit en IPv6 sur elle-même).
+        if std::net::TcpStream::connect("[::1]:18447").is_ok() {
+            assert!(remote::probe(&remote::normalize("[::1]:18447")).is_ok_and(|f| f == fp), "même serveur en IPv6");
+        }
         // Double authentification : le client reçoit le jeton du second pas, puis se connecte
         // avec le code (code faux refusé).
         let secret = rusty_server::totp::new_secret();
@@ -1145,6 +1156,9 @@ async fn account_space_two_factor_avatar_and_notifications() {
     let (status, _, page) = call(&f.app, get("/account", &alice)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("rs-bell") && page.contains("href=\"/account\"") && page.contains("/static/bell.js"));
+    // Image de profil : zone de dépôt du kit et son script.
+    assert!(page.contains("rs-avatar-drop") && page.contains("/static/avatar.js"));
+    assert_eq!(call(&f.app, get("/static/avatar.js", &alice)).await.0, StatusCode::OK);
     // E-mail.
     let (_, h, _) = call(&f.app, form("/account", &alice, &format!("csrf={csrf}&op=email&email=pas-une-adresse"))).await;
     assert_eq!(h.get(header::LOCATION).unwrap(), "/account?err=email");
