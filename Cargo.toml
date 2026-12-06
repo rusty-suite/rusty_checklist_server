@@ -1,6 +1,6 @@
 [package]
 name = "rusty_checklist_server"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Rusty Checklist Server : dossiers de checklists partagés (vue web et client), comptes, groupes, droits, mode service"
@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Bibliothèque commune avec le client (dépôt rusty_checklist, crates/checklist_core), révision épinglée
-checklist_core = { git = "https://github.com/rusty-suite/rusty_checklist", rev = "21c8f651a39ac126dfe425ee268d519510f3f764" }
+checklist_core = { git = "https://github.com/rusty-suite/rusty_checklist", rev = "0d75f25793c02a05a8d7f5640b914687baeb8849" }
 eframe = { version = "0.31", features = ["default"] }
 egui = "0.31"
 # Charte Rusty Suite : thème, composants, logo, langues, mise à jour (version épinglée)

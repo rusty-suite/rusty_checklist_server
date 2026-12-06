@@ -539,9 +539,10 @@
   function closeMenus() {
     document.querySelectorAll(".ctx-menu").forEach(function (m) { m.hidden = true; });
   }
+  // Carte (menu juste après elle) ou rangée de l'explorateur (menu dans sa dernière cellule).
   document.addEventListener("contextmenu", function (ev) {
-    var card = ev.target.closest ? ev.target.closest("a.card.entry") : null;
-    var menu = card ? card.nextElementSibling : null;
+    var card = ev.target.closest ? ev.target.closest("a.card.entry, tr.xentry") : null;
+    var menu = !card ? null : (card.tagName === "TR" ? card.querySelector(".ctx-menu") : card.nextElementSibling);
     if (!menu || !menu.classList.contains("ctx-menu")) { closeMenus(); return; }
     ev.preventDefault();
     closeMenus();
@@ -555,6 +556,9 @@
   });
   document.addEventListener("click", function (ev) {
     if (!ev.target.closest || !ev.target.closest(".ctx-menu")) closeMenus();
+    // Rangée de l'explorateur : un clic ailleurs que sur un bouton ou un lien l'ouvre.
+    var row = ev.target.closest ? ev.target.closest("tr.xentry") : null;
+    if (row && row.dataset.href && !ev.target.closest("a, button, form, .ctx-menu")) window.location.href = row.dataset.href;
   });
   document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") closeMenus(); });
   window.addEventListener("scroll", closeMenus, { passive: true });
