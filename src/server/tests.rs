@@ -694,6 +694,15 @@ fn heavy_client_talks_to_a_real_server() {
         assert!(c.list(&path).unwrap().text.contains("- [ ] Porte"));
         assert!(matches!(c.create_list("Equipe", "Interdit", "# X
 "), Err(RemoteError::Forbidden)));
+        // Nouveau dossier depuis l'explorateur du client, puis une liste dedans ; refusé sans
+        // le droit « Créer ».
+        let dir_path = c.create_folder("~", "Rondes").unwrap();
+        assert_eq!(dir_path, "~/Rondes");
+        assert!(c.browse(&dir_path).unwrap().can_create);
+        assert!(c.create_list(&dir_path, "Matin", "# Matin
+- [ ] Porte
+").unwrap().starts_with("~/Rondes/"));
+        assert!(matches!(c.create_folder("Equipe", "Interdit"), Err(RemoteError::Forbidden)));
         // Port déjà pris : le second serveur refuse de démarrer (au lieu de se dire « en marche »
         // pendant que les connexions arrivent sur le premier).
         let dir2 = dir.join("second");
