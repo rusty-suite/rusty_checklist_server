@@ -1544,15 +1544,25 @@ fn editor_html(st: &AppState, who: &str, rel: &str, text: &str, csrf: &str, mess
 /// l'a changé depuis l'ouverture de l'éditeur (sinon l'éditeur revient avec le texte saisi).
 async fn api_template(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Response {
     let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
-    let Some(tg) = target(&st, &who, form_value(&form, "path").unwrap_or("")).filter(|tg| !tg.mine) else { return forbidden(&st) };
-    if !csrf_ok(&csrf, form_value(&form, "csrf").unwrap_or("")) || !access(&st, &who, &tg).edit_template {
+    let Some(tg) = target(&st, &who, form_value(&form, "path").unwrap_or("")) else { return forbidden(&st) };
+    // Modèle : droit « Modifier les modèles ». Sa propre liste (« Mes listes », non partagée) :
+    // son propriétaire peut en changer la structure (type d'une ligne, textes), les valeurs
+    // déjà saisies restent dans le texte envoyé. Une liste partagée, jamais : les autres
+    // personnes la remplissent par numéros de ligne en même temps.
+    let a = access(&st, &who, &tg);
+    let allowed = if tg.mine { !a.shared } else { a.edit_template };
+    if !csrf_ok(&csrf, form_value(&form, "csrf").unwrap_or("")) || !allowed {
         return forbidden(&st);
     }
     let text = form_value(&form, "text").unwrap_or("");
     let base = form_value(&form, "base").unwrap_or("");
     match tg.store.replace_text(&tg.rel, base, text) {
         super::store::ReplaceOutcome::Saved => {
-            crate::activity!(st, "{who} a modifié le modèle {}", tg.rel);
+            if tg.mine {
+                crate::activity!(st, "{who} a modifié la structure de sa liste {}", tg.rel);
+            } else {
+                crate::activity!(st, "{who} a modifié le modèle {}", tg.rel);
+            }
             Redirect::to(&format!("/l/{}", path_url(&tg.rel))).into_response()
         }
         super::store::ReplaceOutcome::Conflict => {
