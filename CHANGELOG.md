@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.9.0] - 2026-12-09
+
 ### Ajouté
 - **Ouverture depuis le programme sans reconnexion** : ticket à usage unique valable une minute (`/api/web_ticket`, `/sso`), utilisé par Rusty Checklist v0.21.
 - Page web d'une liste : **champ Date** avec calendrier (sélecteur du navigateur, `jj.mm.aaaa`) et **champ Mot de passe** (masqué hors saisie, « Générer », « Copier » ; verrouillé : lecture seule), comme dans le programme Rusty Checklist v0.21.
