@@ -264,6 +264,7 @@ password_changed = "Mot de passe de {name} changé et enregistré : utilisez-le 
 error_save_accounts = "Comptes non enregistrés, rien n'a changé"
 
 [web]
+continue = "Continuer"
 quick_access = "Accès rapide"
 server_folders = "Dossiers du serveur"
 col_name = "Nom"

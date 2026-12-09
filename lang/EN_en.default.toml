@@ -264,6 +264,7 @@ password_changed = "Password of {name} changed and saved: use it to sign in now.
 error_save_accounts = "Accounts not saved, nothing changed"
 
 [web]
+continue = "Continue"
 quick_access = "Quick access"
 server_folders = "Server folders"
 col_name = "Name"

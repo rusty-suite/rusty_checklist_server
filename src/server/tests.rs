@@ -69,6 +69,7 @@ fn fixture(name: &str) -> Fixture {
         profiles: Default::default(),
         notes: Default::default(),
         pending_logins: Default::default(),
+        web_tickets: Default::default(),
         activity: super::activity::Activity::new(&data),
         t: Arc::new(|k: &str| k.to_string()),
     });
@@ -132,11 +133,54 @@ fn edit(cookie: &str, csrf: Option<&str>, body: &str) -> Request<Body> {
 }
 
 #[tokio::test]
+async fn login_returns_to_the_asked_page_and_the_program_opens_the_web_signed_in() {
+    let f = fixture("retour");
+    // Formulaire : la page demandée y est, la connexion y ramène ; cookie Lax.
+    let (_, _, page) = call(&f.app, Request::get("/login?next=%2Fl%2FClients%2Faudit.md").body(Body::empty()).unwrap()).await;
+    assert!(page.contains("name=\"next\" value=\"/l/Clients/audit.md\""), "{page}");
+    let req = Request::post("/login").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::from("username=alice&password=mot-de-passe-long&next=%2Fl%2FClients%2Faudit.md")).unwrap();
+    let (status, headers, _) = call(&f.app, req).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers.get(header::LOCATION).unwrap(), "/l/Clients/audit.md");
+    assert!(headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().contains("SameSite=Lax"));
+    // Adresse d'un autre site : jamais suivie.
+    for evil in ["https%3A%2F%2Fevil.example", "%2F%2Fevil.example", "%2F%5Cevil.example", "%2Flogin"] {
+        let req = Request::post("/login").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::from(format!("username=alice&password=mot-de-passe-long&next={evil}"))).unwrap();
+        let (_, headers, _) = call(&f.app, req).await;
+        assert_eq!(headers.get(header::LOCATION).unwrap(), "/", "{evil}");
+    }
+    // Programme connecté : ticket (jeton CSRF exigé), puis /sso ouvre la session web.
+    let (cookie, csrf) = login(&f.app, "alice").await;
+    let ticket_req = |c: &str| Request::post("/api/web_ticket").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").header(header::COOKIE, &cookie).body(Body::from(format!("csrf={c}"))).unwrap();
+    let (status, _, _) = call(&f.app, ticket_req("faux")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, body) = call(&f.app, ticket_req(&csrf)).await;
+    assert_eq!(status, StatusCode::OK);
+    let ticket: crate::protocol::WebTicket = serde_json::from_str(&body).unwrap();
+    let sso = format!("/sso?t={}&next=%2Fl%2FClients%2Faudit.md", ticket.ticket);
+    let (status, headers, page) = call(&f.app, Request::get(&sso).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("url=/l/Clients/audit.md"), "{page}");
+    let web = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    assert_ne!(web, cookie, "session web distincte de celle du programme");
+    let (status, _, _) = call(&f.app, Request::get("/l/Clients/audit.md").header(header::COOKIE, &web).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    // Usage unique : le même ticket renvoie vers la connexion (qui ramènera à la page).
+    let (status, headers, _) = call(&f.app, Request::get(&sso).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers.get(header::LOCATION).unwrap(), "/login?next=%2Fl%2FClients%2Faudit%2Emd");
+    // Sans session : pas de ticket.
+    let (status, _, _) = call(&f.app, Request::post("/api/web_ticket").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::from("csrf=x")).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn pages_require_login_and_security_headers() {
     let f = fixture("login");
     let (status, headers, _) = call(&f.app, Request::get("/l/Clients/audit.md").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    assert_eq!(headers.get(header::LOCATION).unwrap(), "/login");
+    // La page demandée est gardée pour y revenir après la connexion.
+    assert_eq!(headers.get(header::LOCATION).unwrap(), "/login?next=%2Fl%2FClients%2Faudit%2Emd");
     let (_, headers, _) = call(&f.app, Request::get("/login").body(Body::empty()).unwrap()).await;
     assert!(headers.get("content-security-policy").unwrap().to_str().unwrap().contains("script-src 'self'"));
     assert_eq!(headers.get("x-frame-options").unwrap(), "DENY");

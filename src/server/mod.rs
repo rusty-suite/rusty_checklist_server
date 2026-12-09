@@ -157,6 +157,7 @@ impl Server {
             profiles: RwLock::new(rusty_server::profile::Profiles::load(data_dir)),
             notes: std::sync::Mutex::new(rusty_server::notify::Notifications::load(data_dir)),
             pending_logins: Default::default(),
+            web_tickets: Default::default(),
             activity: activity::Activity::new(data_dir),
             t: texts,
         });
