@@ -479,6 +479,57 @@
         }
       });
     });
+    // Champ date : le calendrier du navigateur écrit jj.mm.aaaa dans la valeur.
+    function pad2(n) { return (n.length < 2 ? "0" : "") + n; }
+    function setValue(input, value) {
+      input.value = value;
+      input.dispatchEvent(new Event("input"));
+      input.dispatchEvent(new Event("blur"));
+    }
+    document.querySelectorAll(".item .cal").forEach(function (btn) {
+      var item = btn.closest(".item");
+      var pick = item.querySelector(".cal-pick");
+      var note = item.querySelector(".note");
+      btn.addEventListener("click", function () {
+        var m = /^(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})$/.exec(note.value.trim());
+        if (m) pick.value = m[3] + "-" + pad2(m[2]) + "-" + pad2(m[1]);
+        if (pick.showPicker) pick.showPicker(); else pick.click();
+      });
+      pick.addEventListener("change", function () {
+        var p = pick.value.split("-");
+        if (p.length === 3) setValue(note, p[2] + "." + p[1] + "." + p[0]);
+      });
+    });
+    // Mot de passe : masqué hors saisie ; généré avec l'aléatoire du navigateur (mêmes
+    // caractères que le programme : sans 0 O o 1 l I, au moins une lettre de chaque casse,
+    // un chiffre et un symbole).
+    var PW = ["abcdefghijkmnpqrstuvwxyz", "ABCDEFGHJKLMNPQRSTUVWXYZ", "23456789", "!#$%&*+-=?@_"];
+    function uniform(n) {
+      var limit = 256 - (256 % n), b = new Uint8Array(1);
+      do { crypto.getRandomValues(b); } while (b[0] >= limit);
+      return b[0] % n;
+    }
+    function newPassword(len) {
+      var all = PW.join("");
+      for (;;) {
+        var out = "";
+        for (var i = 0; i < len; i++) out += all[uniform(all.length)];
+        if (PW.every(function (c) { return out.split("").some(function (ch) { return c.indexOf(ch) >= 0; }); })) return out;
+      }
+    }
+    document.querySelectorAll(".item .note[data-pw]").forEach(function (input) {
+      input.addEventListener("focus", function () { input.type = "text"; });
+      input.addEventListener("blur", function () { input.type = "password"; });
+    });
+    document.querySelectorAll(".item .gen").forEach(function (btn) {
+      btn.addEventListener("click", function () { setValue(btn.closest(".item").querySelector(".note"), newPassword(16)); });
+    });
+    document.querySelectorAll(".item .copy").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var v = btn.closest(".item").querySelector(".note").value;
+        if (v && navigator.clipboard) navigator.clipboard.writeText(v);
+      });
+    });
     // Quitter la page : les notes en cours de frappe rejoignent la file (gardée sur ce poste).
     window.addEventListener("pagehide", function () {
       Object.keys(noteTimers).forEach(function (line) {

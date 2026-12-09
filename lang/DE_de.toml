@@ -608,3 +608,9 @@ open_dir = "Ordner öffnen"
 days_kept = "{n} Tag(e) im Protokoll"
 exported = "Aktivitätsprotokoll exportiert ({n} Tag(e))"
 export_failed = "Export nicht möglich"
+
+[field]
+calendar = "Datum wählen"
+generate = "Passwort generieren"
+copy = "Passwort kopieren"
+locked = "Passwort gesperrt: wird behalten (im Programm entsperren)"

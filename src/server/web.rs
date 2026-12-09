@@ -15,7 +15,7 @@
 
 use super::accounts::{Accounts, Perms, Right};
 use super::store::{EditOutcome, Expect, Store};
-use crate::model::{ItemKind, LineKind, State};
+use crate::model::{FieldInput, ItemKind, LineKind, State};
 use crate::protocol::{parse_state, state_name};
 use axum::extract::{ConnectInfo, Form, Path as UrlPath, Query, State as AxState};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -1205,6 +1205,9 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
                     ItemKind::Choice(_) => "choice",
                     ItemKind::Field => "field",
                 };
+                // Champ date, mot de passe : boutons à droite de la valeur (voir app.js).
+                let input = if it.kind == ItemKind::Field { it.input } else { FieldInput::Text };
+                let tools = field_tools(input, editable, &**t);
                 let control = if it.kind == ItemKind::Field {
                     String::new()
                 } else {
@@ -1212,14 +1215,19 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
                 };
                 body.push_str(&format!(
                     "<div class=\"item {kind}\" data-line=\"{i}\" data-state=\"{s}\">{control}<span class=\"label\">{label}</span>\
-                     <input class=\"note\" value=\"{note}\" maxlength=\"2000\" placeholder=\"{ph}\"{ro}></div>",
+                     <input class=\"note\"{ty} value=\"{note}\" maxlength=\"2000\" placeholder=\"{ph}\"{ro}>{tools}</div>",
                     s = state_name(state),
                     label = esc(&it.label),
+                    // Mot de passe : masqué (affiché pendant la saisie, voir app.js).
+                    ty = if matches!(input, FieldInput::Password { .. }) { " type=\"password\" data-pw=\"1\" autocomplete=\"off\"" } else { "" },
                     note = esc(&it.note),
                     ph = esc(&t(if it.kind == ItemKind::Field { "list.field_hint" } else { "list.note_hint" })),
-                    ro = if editable { "" } else { " readonly" },
+                    // Mot de passe verrouillé : conservé, plus modifiable ici.
+                    ro = if editable && input != (FieldInput::Password { locked: true }) { "" } else { " readonly" },
                 ));
             }
+            // Commentaire seul (réglage du document) : invisible, comme en Markdown.
+            LineKind::Text if crate::markdown::is_comment_line(&line.raw) => {}
             LineKind::Text => body.push_str(&format!("<p>{}</p>", esc(line.raw.trim()))),
             LineKind::TableRow | LineKind::Code => body.push_str(&format!("<pre>{}</pre>", esc(&line.raw))),
             LineKind::Rule => body.push_str("<hr>"),
@@ -1233,6 +1241,33 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
     }
     let title = doc.title().unwrap_or(&tg.rel).to_string();
     Html(page(&st, &title, &who, &body, Some(&csrf))).into_response()
+}
+
+/// Boutons d'un champ typé (même rôle que dans le client) : date → calendrier du
+/// navigateur ; mot de passe → générer, copier, et le verrou en lecture seule (il se pose
+/// dans le programme, sur la liste elle-même).
+fn field_tools(input: FieldInput, editable: bool, t: &dyn Fn(&str) -> String) -> String {
+    const CAL: &str = "<svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M16 3v4M8 3v4M3 10h18\"/></svg>";
+    const GEN: &str = "<svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><path d=\"M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5\"/></svg>";
+    const COPY: &str = "<svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"8\" y=\"8\" width=\"13\" height=\"13\" rx=\"2\"/><path d=\"M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3\"/></svg>";
+    const LOCK: &str = "<svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"4\" y=\"11\" width=\"16\" height=\"10\" rx=\"2\"/><path d=\"M8 11V7a4 4 0 0 1 8 0v4\"/></svg>";
+    let dis = if editable { "" } else { " disabled" };
+    match input {
+        FieldInput::Text => String::new(),
+        FieldInput::Date => format!(
+            "<button type=\"button\" class=\"ftool cal\" title=\"{tip}\"{dis}>{CAL}</button><input type=\"date\" class=\"cal-pick\" tabindex=\"-1\" aria-hidden=\"true\">",
+            tip = esc(&t("field.calendar"))
+        ),
+        FieldInput::Password { locked } => {
+            let gen_dis = if editable && !locked { "" } else { " disabled" };
+            let lock = if locked { format!("<span class=\"ftool locked\" title=\"{}\">{LOCK}</span>", esc(&t("field.locked"))) } else { String::new() };
+            format!(
+                "<button type=\"button\" class=\"ftool gen\" title=\"{g}\"{gen_dis}>{GEN}</button><button type=\"button\" class=\"ftool copy\" title=\"{c}\">{COPY}</button>{lock}",
+                g = esc(&t("field.generate")),
+                c = esc(&t("field.copy"))
+            )
+        }
+    }
 }
 
 // ─── Importer, exporter ───────────────────────────────────────────────────────
@@ -2251,6 +2286,17 @@ async fn events(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_fields_get_their_tools() {
+        let t = |k: &str| k.to_string();
+        assert_eq!(field_tools(FieldInput::Text, true, &t), "");
+        assert!(field_tools(FieldInput::Date, true, &t).contains("class=\"cal-pick\""));
+        let open = field_tools(FieldInput::Password { locked: false }, true, &t);
+        assert!(open.contains("ftool gen") && !open.contains("gen\" title=\"field.generate\" disabled") && !open.contains("locked"));
+        let locked = field_tools(FieldInput::Password { locked: true }, true, &t);
+        assert!(locked.contains("field.generate\" disabled") && locked.contains("ftool locked"), "{locked}");
+    }
 
     use crate::model::{ChoiceStatus, TaskStatus};
 
