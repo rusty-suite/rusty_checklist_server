@@ -129,6 +129,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/mkdir", post(api_mkdir))
         .route("/api/mklist", post(api_mklist))
         .route("/api/use", post(api_use))
+        .route("/api/copies", get(api_copies))
+        .route("/api/finish", post(api_finish))
         .route("/api/invite", post(api_invite))
         .route("/api/unshare", post(api_unshare))
         .route("/api/revoke", post(api_revoke))
@@ -751,6 +753,24 @@ fn shared_tree_card(st: &AppState, who: &str, copies: &super::copies::Copies, sh
         }
         None => Some(Card { url: rel.to_string(), name: stem_of(rel), sub: String::new(), progress, state: CardState::Start, modified: modified_of(st.store.resolve(rel)) }),
     }
+}
+
+/// Navigation du programme : un modèle reste **le modèle** (on l'ouvre pour l'utiliser ou
+/// l'éditer ; ses listes en cours se trouvent par le clic droit et dans « Mes listes ») ;
+/// une liste partagée reste la liste partagée.
+fn template_first_card(st: &AppState, who: &str, copies: &super::copies::Copies, shares: &super::shares::Shares, rel: &str, progress: Option<(usize, usize, usize)>) -> Option<Card> {
+    if !visible(st, who, rel) {
+        return None;
+    }
+    if shares.is_shared(rel) {
+        return shared_tree_card(st, who, copies, shares, rel, progress);
+    }
+    Some(Card { url: rel.to_string(), name: stem_of(rel), sub: String::new(), progress, state: CardState::Start, modified: modified_of(st.store.resolve(rel)) })
+}
+
+/// Mes listes **en cours** créées depuis le modèle `source` (fichiers de l'espace personnel).
+fn open_lists_of(st: &AppState, who: &str, copies: &super::copies::Copies, source: &str) -> Vec<String> {
+    copies.all_of_source(&personal_dir(st, who), source).into_iter().filter(|f| !copies.is_finished(f)).collect()
 }
 
 /// Mes listes, classées : en cours (les miennes), on m'a invité, j'ai invité.
@@ -1614,7 +1634,7 @@ async fn api_edit(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Json(
     let (tg, moved) = if a.fill {
         (tg, None)
     } else if a.copy && tg.store.read(&tg.rel).is_some_and(|(d, _)| d.item(req.line).is_some()) {
-        let Some(path) = make_copy(&st, &who, &tg) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+        let Some(path) = make_copy(&st, &who, &tg, false) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
         let url = format!("~/{path}");
         let Some(copy) = target(&st, &who, &url) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
         (copy, Some(url))
@@ -1771,6 +1791,9 @@ fn create(st: &AppState, headers: &HeaderMap, f: CreateForm, dir: bool) -> Respo
 struct PathForm {
     csrf: String,
     path: String,
+    /// « 1 » : nouvelle liste même si j'en ai déjà une de ce modèle (programme 0.24 ou plus).
+    #[serde(default)]
+    new: String,
 }
 
 /// Utiliser un modèle (ou une liste partagée) : copie dans l'espace personnel, original intact.
@@ -1780,7 +1803,7 @@ async fn api_use(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f
     if !csrf_ok(&csrf, &f.csrf) || !access(&st, &who, &tg).copy {
         return forbidden(&st);
     }
-    match make_copy(&st, &who, &tg) {
+    match make_copy(&st, &who, &tg, f.new == "1") {
         Some(path) => Redirect::to(&format!("/l/{}", path_url(&format!("~/{path}")))).into_response(),
         None => forbidden(&st),
     }
@@ -1788,15 +1811,16 @@ async fn api_use(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f
 
 /// Copie d'une liste dans l'espace personnel (nom libre) ; chemin de la copie dans cet espace.
 ///
-/// **Une seule copie par modèle et par compte** : si elle existe déjà, c'est elle qui est
-/// rendue. Une nouvelle copie est rangée sous un identifiant unique jamais affiché.
-fn make_copy(st: &AppState, who: &str, tg: &Target) -> Option<String> {
+/// Page web : **une liste par modèle** (si elle existe déjà, c'est elle qui est rendue).
+/// `new` (programme) : toujours une nouvelle liste (une par client…). Une copie est rangée
+/// sous un identifiant unique jamais affiché.
+fn make_copy(st: &AppState, who: &str, tg: &Target, new: bool) -> Option<String> {
     let mine = personal_store(st, who)?;
     let dir = personal_dir(st, who);
     // Un seul écrivain de l'index à la fois (deux onglets qui copient le même modèle).
     let _guard = st.copies_lock.lock().ok()?;
     let mut copies = super::copies::Copies::load(&dir);
-    if let Some(existing) = copies.of_source(&dir, &tg.rel) {
+    if let Some(existing) = copies.of_source(&dir, &tg.rel).filter(|_| !new) {
         return Some(existing);
     }
     let text = tg.store.read_text(&tg.rel)?;
@@ -1805,7 +1829,7 @@ fn make_copy(st: &AppState, who: &str, tg: &Target) -> Option<String> {
         Ok(path) => {
             let template = tg.rel.rsplit('/').next().unwrap_or("liste").trim_end_matches(".md").to_string();
             let name = working_name(&template, &chrono::Local::now().format("%Y-%m-%d").to_string());
-            copies.add(&path, super::copies::CopyInfo { source: tg.rel.clone(), name, shared: None });
+            copies.add(&path, super::copies::CopyInfo { source: tg.rel.clone(), name, shared: None, finished: false });
             if let Err(e) = copies.save(&dir) {
                 log::warn!("Index des copies non enregistré : {e}");
             }
@@ -2240,6 +2264,62 @@ fn remote_entry(st: &AppState, who: &str, c: &Card) -> crate::protocol::RemoteEn
         can_leave: r.leave,
         can_remove: r.remove,
         modified: (c.modified > 0).then_some(c.modified),
+        lists: if c.state == CardState::Start { open_lists_of(st, who, &copies_of(st, who), &c.url).len() } else { 0 },
+        finished: c.url.strip_prefix("~/").is_some_and(|f| copies_of(st, who).is_finished(f)),
+    }
+}
+
+#[derive(Deserialize)]
+struct CopiesQuery {
+    #[serde(default)]
+    path: String,
+}
+
+/// Programme : mes listes **en cours** créées depuis un modèle (clic droit « Mes listes de
+/// ce modèle »), les plus récentes d'abord.
+async fn api_copies(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<CopiesQuery>) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let Some(store) = personal_store(&st, &who) else { return StatusCode::FORBIDDEN.into_response() };
+    let copies = copies_of(&st, &who);
+    let entries: Vec<crate::protocol::RemoteEntry> = open_lists_of(&st, &who, &copies, &q.path)
+        .into_iter()
+        .map(|f| {
+            let progress = store.read(&f).map(|(d, _)| super::store::progress_of(&d));
+            let c = Card { url: format!("~/{f}"), name: mine_name(&copies, &f), sub: mine_sub(&st, &copies, &f), progress, state: CardState::Progress, modified: modified_of(store.resolve(&f)) };
+            remote_entry(&st, &who, &c)
+        })
+        .collect();
+    Json(entries).into_response()
+}
+
+#[derive(Deserialize)]
+struct FinishForm {
+    csrf: String,
+    path: String,
+    finished: String,
+}
+
+/// Programme : marque une de mes listes terminée (`finished=1`) ou la rouvre.
+async fn api_finish(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<FinishForm>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    if !csrf_ok(&csrf, &f.csrf) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    // Seulement une liste de son propre espace (pas une liste partagée, pas un modèle).
+    let Some(file) = f.path.strip_prefix("~/").filter(|p| !p.is_empty() && !p.contains("..")) else { return StatusCode::FORBIDDEN.into_response() };
+    let dir = personal_dir(&st, &who);
+    if !dir.join(file).is_file() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(_guard) = st.copies_lock.lock() else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+    let mut copies = super::copies::Copies::load(&dir);
+    copies.set_finished(file, f.finished == "1");
+    match copies.save(&dir) {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => {
+            log::warn!("Liste non marquée terminée : {e}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
     }
 }
 
@@ -2364,7 +2444,7 @@ async fn api_browse(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
         } else if tg.mine {
             let c = Card { url: format!("~/{}", e.path), name: mine_name(&copies, &e.path), sub: mine_sub(&st, &copies, &e.path), progress: e.progress, state: CardState::Progress, modified: 0 };
             entries.push(remote_entry(&st, &who, &c));
-        } else if let Some(c) = shared_tree_card(&st, &who, &copies, &shares, &e.path, e.progress) {
+        } else if let Some(c) = template_first_card(&st, &who, &copies, &shares, &e.path, e.progress) {
             entries.push(remote_entry(&st, &who, &c));
         }
     }
