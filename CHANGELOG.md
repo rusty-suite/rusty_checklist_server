@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.10.0] - 2026-12-09
+
 ### Ajouté
 - Le propriétaire d'une liste de « Mes listes » (non partagée) peut en **changer la structure** depuis le programme Rusty Checklist v0.22 (type des lignes, textes), avec la même protection contre les modifications simultanées que les modèles. Jamais une liste partagée.
 
