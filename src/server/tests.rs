@@ -642,6 +642,42 @@ async fn owners_change_the_structure_of_their_own_list_only() {
 }
 
 #[tokio::test]
+async fn program_makes_several_lists_per_template_and_finishes_them() {
+    let f = fixture("plusieurs");
+    let (alice, csrf) = login(&f.app, "alice").await;
+    let use_new = |new: bool| form("/api/use", &alice, &format!("csrf={csrf}&path=Clients%2Fvisite.md{}", if new { "&new=1" } else { "" }));
+    let loc = |h: &axum::http::HeaderMap| h.get(header::LOCATION).unwrap().to_str().unwrap().to_string();
+    // Page web : une seule liste par modèle ; programme (new=1) : une de plus à chaque fois.
+    let (_, h1, _) = call(&f.app, use_new(false)).await;
+    let (_, h2, _) = call(&f.app, use_new(false)).await;
+    assert_eq!(loc(&h1), loc(&h2));
+    let (_, h3, _) = call(&f.app, use_new(true)).await;
+    assert_ne!(loc(&h1), loc(&h3));
+    // Navigation du programme : le modèle reste le modèle, avec 2 listes en cours.
+    let (_, _, json) = call(&f.app, get("/api/browse?path=Clients", &alice)).await;
+    let b: crate::protocol::Browse = serde_json::from_str(&json).unwrap();
+    let tpl = b.entries.iter().find(|e| e.name == "visite").unwrap();
+    assert_eq!((tpl.path.as_str(), tpl.state.as_str(), tpl.lists), ("Clients/visite.md", "start", 2), "{tpl:?}");
+    // Mes listes de ce modèle : les deux ; l'une terminée n'y est plus.
+    let (_, _, json) = call(&f.app, get("/api/copies?path=Clients%2Fvisite.md", &alice)).await;
+    let lists: Vec<crate::protocol::RemoteEntry> = serde_json::from_str(&json).unwrap();
+    assert_eq!(lists.len(), 2);
+    let first = lists[0].path.clone();
+    let finish = |v: &str| form("/api/finish", &alice, &format!("csrf={csrf}&path={}&finished={v}", rusty_server::web::enc(&first)));
+    assert_eq!(call(&f.app, form("/api/finish", &alice, &format!("csrf=faux&path={}&finished=1", rusty_server::web::enc(&first)))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&f.app, finish("1")).await.0, StatusCode::OK);
+    let (_, _, json) = call(&f.app, get("/api/copies?path=Clients%2Fvisite.md", &alice)).await;
+    let lists: Vec<crate::protocol::RemoteEntry> = serde_json::from_str(&json).unwrap();
+    assert_eq!(lists.len(), 1);
+    let (_, _, json) = call(&f.app, get("/api/home", &alice)).await;
+    let home: crate::protocol::Home = serde_json::from_str(&json).unwrap();
+    assert!(home.mine.iter().any(|e| e.path == first && e.finished), "{:?}", home.mine);
+    // Rouvrir ; une liste partagée ou un modèle ne se « termine » pas par ce chemin.
+    assert_eq!(call(&f.app, finish("0")).await.0, StatusCode::OK);
+    assert_eq!(call(&f.app, form("/api/finish", &alice, &format!("csrf={csrf}&path=Clients%2Faudit.md&finished=1"))).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn heavy_client_api_follows_the_same_rights() {
     let f = fixture("clientapi");
     assert_eq!(call(&f.app, Request::get("/api/session").body(Body::empty()).unwrap()).await.0, StatusCode::UNAUTHORIZED);
@@ -672,10 +708,11 @@ async fn heavy_client_api_follows_the_same_rights() {
     let (_, _, json) = call(&f.app, get("/api/home", &alice)).await;
     let h: crate::protocol::Home = serde_json::from_str(&json).unwrap();
     assert!(h.mine.iter().any(|e| e.path == format!("~/{copy}") && e.mine && e.name == working("visite") && e.state == "progress" && !e.sub.is_empty()), "{h:?}");
-    // Le dossier : le modèle apparaît comme « sa liste en cours », à l'adresse de sa copie.
+    // Le dossier (programme) : le modèle reste le modèle, avec sa liste en cours comptée ;
+    // la liste elle-même est dans « Mes listes » et au clic droit (« Mes listes de ce modèle »).
     let (_, _, json) = call(&f.app, get("/api/browse?path=Clients", &alice)).await;
     let b: crate::protocol::Browse = serde_json::from_str(&json).unwrap();
-    assert!(b.entries.iter().any(|e| e.path == format!("~/{copy}") && e.state == "progress" && e.name == "visite"), "{b:?}");
+    assert!(b.entries.iter().any(|e| e.path == "Clients/visite.md" && e.state == "start" && e.name == "visite" && e.lists == 1), "{b:?}");
     // Refus de conflit lisible par le client.
     let conflict = format!(r#"{{"path":"~/{copy}","line":1,"state":"cancel","expect_state":"todo"}}"#);
     let (_, _, json) = call(&f.app, edit(&alice, Some(&csrf), &conflict)).await;
