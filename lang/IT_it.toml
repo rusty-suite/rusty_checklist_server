@@ -608,3 +608,9 @@ open_dir = "Apri la cartella"
 days_kept = "{n} giorno/i nel registro"
 exported = "Registro delle attività esportato ({n} giorno/i)"
 export_failed = "Esportazione impossibile"
+
+[field]
+calendar = "Scegli una data"
+generate = "Genera una password"
+copy = "Copia la password"
+locked = "Password bloccata: conservata (si sblocca nel programma)"
