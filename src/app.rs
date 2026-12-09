@@ -311,11 +311,11 @@ impl App {
             self.update_rx = None;
             let manual = std::mem::take(&mut self.update_manual);
             match status {
+                // Proposée aussi au démarrage (le badge seul passait inaperçu).
                 UpdateStatus::Available(release) => {
+                    let _ = manual;
                     self.update = Some(release);
-                    if manual {
-                        self.show_update = true;
-                    }
+                    self.show_update = true;
                 }
                 UpdateStatus::UpToDate => {
                     if manual {
