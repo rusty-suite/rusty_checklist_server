@@ -800,6 +800,21 @@ fn heavy_client_talks_to_a_real_server() {
         let h = c.home().unwrap();
         assert!(h.mine.iter().any(|e| e.path == mine && e.name == "Tour du matin"), "{h:?}");
         assert_eq!(c.list(&mine).unwrap().name, "Tour du matin");
+        // Structure de sa liste (programme) : texte lu à l'ouverture, puis une case remplie
+        // (le fichier change), puis la nouvelle structure. Avec l'ancienne base, le serveur
+        // refuse (le changement se perdait) ; `save_own_structure` relit la base et réussit.
+        let opened = c.list(&mine).unwrap().text;
+        c.edit(&mine, 1, Some("progress"), None, Some("done"), None).unwrap();
+        let mut doc = crate::markdown::parse(&c.list(&mine).unwrap().text);
+        let mut text = crate::markdown::write(&doc);
+        text.push_str("- Date du tour {09.12.2026} <!-- date -->
+");
+        assert!(matches!(c.save_template(&mine, &opened, &text), Err(RemoteError::Conflict)), "base périmée refusée");
+        c.save_own_structure(&mine, &text).unwrap();
+        let saved = c.list(&mine).unwrap().text;
+        assert!(saved.contains("- Date du tour {09.12.2026} <!-- date -->") && saved.contains("[En cours] Portes"), "{saved}");
+        doc = crate::markdown::parse(&saved);
+        assert!(doc.lines.iter().any(|l| matches!(&l.kind, crate::model::LineKind::Item(it) if it.input == crate::model::FieldInput::Date)));
         // Envoi d'un fichier Markdown depuis le client : dans son espace, il devient une liste.
         c.import("~", "Inventaire", "# Inventaire
 
