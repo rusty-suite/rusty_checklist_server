@@ -611,6 +611,37 @@ async fn templates_are_edited_on_the_web_with_conflict_protection() {
 }
 
 #[tokio::test]
+async fn owners_change_the_structure_of_their_own_list_only() {
+    let f = fixture("structure");
+    let (alice, csrf) = login(&f.app, "alice").await;
+    call(&f.app, form("/api/use", &alice, &format!("csrf={csrf}&path=Clients%2Fvisite.md"))).await;
+    let copy = my_copy(&f, "alice", "Clients/visite.md");
+    let path = format!("~/{copy}");
+    // Une valeur saisie, puis la ligne passe en champ date : la valeur reste.
+    let file = f.data.join("personal/u_alice").join(&copy);
+    let before = std::fs::read_to_string(&file).unwrap();
+    let edited = format!("{before}- Date de visite {{09.12.2026}} <!-- date -->
+");
+    let base = crate::server::store::content_hash(&before);
+    let enc = |t: &str| rusty_server::web::enc(t);
+    let save = |c: &str, csrf: &str, path: &str, text: &str, base: &str| form("/api/template", c, &format!("csrf={csrf}&path={}&base={base}&text={}", enc(path), enc(text)));
+    // Le propriétaire : enregistré.
+    assert_eq!(call(&f.app, save(&alice, &csrf, &path, &edited, &base)).await.0, StatusCode::SEE_OTHER);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("- Date de visite {09.12.2026} <!-- date -->"));
+    // Un autre compte ne voit pas l'espace d'Alice (son « ~ » est le sien).
+    let (chef, ccsrf) = login(&f.app, "chef").await;
+    let new_base = crate::server::store::content_hash(&edited);
+    assert_ne!(call(&f.app, save(&chef, &ccsrf, &path, "# x
+", &new_base)).await.0, StatusCode::SEE_OTHER);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Date de visite"), "rien d'écrasé");
+    // Une liste partagée : jamais par ce chemin, même pour qui peut modifier les modèles.
+    let shared = std::fs::read_to_string(f.root.join("Clients/audit.md")).unwrap();
+    let sb = crate::server::store::content_hash(&shared);
+    assert_eq!(call(&f.app, save(&chef, &ccsrf, "Clients/audit.md", "# x
+", &sb)).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn heavy_client_api_follows_the_same_rights() {
     let f = fixture("clientapi");
     assert_eq!(call(&f.app, Request::get("/api/session").body(Body::empty()).unwrap()).await.0, StatusCode::UNAUTHORIZED);
