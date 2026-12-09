@@ -35,6 +35,9 @@ pub struct Settings {
     /// Dossiers partagés, réseau, démarrage automatique.
     #[serde(default)]
     pub server: crate::server::ServerSettings,
+    /// « Démarrer avec l'ordinateur » déjà proposé (activé par défaut une seule fois).
+    #[serde(default)]
+    pub startup_offered: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +207,51 @@ impl App {
         }
     }
 
+    /// Mode service, à chaque image : état relu en arrière-plan, fin des actions annoncée,
+    /// et « Démarrer avec l'ordinateur » activé par défaut au premier lancement (voir
+    /// `rusty_server::service::Controller::offer_default`).
+    fn service_tick(&mut self, ctx: &egui::Context) {
+        use rusty_server::service::{Action, Controller, Service};
+        if self.service.is_none() {
+            self.service = Service::current(APP_ID, APP_NAME, &self.work_dir).map(Controller::new);
+        }
+        let Some(ctrl) = self.service.as_mut() else { return };
+        if let Some((action, result)) = ctrl.tick() {
+            let key = match action {
+                Action::Install => "service.installed",
+                Action::Restart => "service.restarted",
+                Action::Uninstall => "service.removed",
+            };
+            match result {
+                Ok(()) => self.toasts.push(Tone::Success, self.lang.t(key), String::new()),
+                Err(e) => self.toasts.push(Tone::Error, self.lang.t("service.failed"), e),
+            };
+        }
+        let mut offered = self.settings.startup_offered;
+        let installing = ctrl.offer_default(&mut offered);
+        if offered != self.settings.startup_offered {
+            self.settings.startup_offered = offered;
+            self.save_settings();
+        }
+        if installing {
+            // Le service prend le port : le serveur de la fenêtre s'arrête d'abord.
+            self.stop_server();
+            self.toasts.push(Tone::Info, self.lang.t("service.startup_asked"), self.lang.t("service.startup_asked_text"));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+
+    /// Réglage « Démarrer avec l'ordinateur » : installe ou retire le service.
+    pub fn set_start_with_computer(&mut self, on: bool) {
+        use rusty_server::service::Action;
+        if on {
+            self.stop_server();
+        }
+        if let Some(c) = self.service.as_mut() {
+            c.run(if on { Action::Install } else { Action::Uninstall });
+        }
+    }
+
     pub fn save_settings(&self) {
         if let Err(e) = rusty_core::settings::save(&self.work_dir, &self.settings) {
             log::warn!("Réglages non enregistrés : {e}");
@@ -263,11 +311,11 @@ impl App {
             self.update_rx = None;
             let manual = std::mem::take(&mut self.update_manual);
             match status {
+                // Proposée aussi au démarrage (le badge seul passait inaperçu).
                 UpdateStatus::Available(release) => {
+                    let _ = manual;
                     self.update = Some(release);
-                    if manual {
-                        self.show_update = true;
-                    }
+                    self.show_update = true;
                 }
                 UpdateStatus::UpToDate => {
                     if manual {
@@ -406,6 +454,7 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.service_tick(ctx);
         self.zones.begin_frame(ctx);
         self.key_help.begin_frame(ctx);
         self.poll_kit(ctx);
