@@ -8,8 +8,10 @@
 //! Sécurité (voir aussi `rusty_server::web`) :
 //! - pages rendues par le serveur, **tout texte échappé** ; aucun HTML du fichier n'est
 //!   interprété ; le seul script est `/static/app.js` (pas de script en ligne, CSP stricte) ;
-//! - session par cookie `HttpOnly` / `SameSite=Strict` / `Secure` ; chaque modification exige
+//! - session par cookie `HttpOnly` / `SameSite=Lax` / `Secure` ; chaque modification exige
 //!   le jeton anti-CSRF de la session ; essais de connexion limités par adresse ;
+//! - page demandée sans session : la connexion y ramène (`?next=`, chemin local seulement) ;
+//!   le programme ouvre la vue web déjà connectée avec un ticket à usage unique (`/sso`) ;
 //! - droits vérifiés **côté serveur** à chaque requête (voir `Access`) ;
 //! - chemins vérifiés par `store` (jamais hors du dossier des listes).
 
@@ -95,16 +97,25 @@ pub struct AppState {
     /// notifications (voir `account`).
     pub profiles: RwLock<rusty_server::profile::Profiles>,
     pub notes: Mutex<rusty_server::notify::Notifications>,
-    /// Connexions en attente du code de double authentification : jeton → (compte, heure).
-    pub pending_logins: Mutex<HashMap<String, (String, u64)>>,
+    /// Connexions en attente du code de double authentification : jeton → (compte, heure,
+    /// page où revenir).
+    pub pending_logins: Mutex<HashMap<String, (String, u64, String)>>,
+    /// Tickets d'ouverture de la vue web depuis le programme : ticket → (compte, heure).
+    /// Usage unique, valables `TICKET_SECS`.
+    pub web_tickets: Mutex<HashMap<String, (String, u64)>>,
     /// Journal d'activité (qui a fait quoi, et quand).
     pub activity: super::activity::Activity,
 }
+
+/// Durée de validité d'un ticket d'ouverture de la vue web (secondes).
+pub const TICKET_SECS: u64 = 60;
 
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(home))
         .route("/login", get(login_page).post(login))
+        .route("/sso", get(sso))
+        .route("/api/web_ticket", post(api_web_ticket))
         .route("/logout", post(logout))
         .route("/f", get(folder_root))
         .route("/f/{*path}", get(folder))
@@ -150,6 +161,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/static/favicon.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], FAVICON_PNG) }))
         .with_state(state)
         .layer(axum::middleware::map_response(rusty_server::web::security_headers))
+        .layer(axum::middleware::from_fn(remember_target))
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
 }
 
@@ -167,6 +179,124 @@ pub(super) fn session(st: &AppState, headers: &HeaderMap) -> Option<(String, Str
 
 pub(super) fn to_login() -> Response {
     Redirect::to("/login").into_response()
+}
+
+/// Cookie de session. `SameSite=Lax` (et non `Strict`) : le cookie accompagne une simple
+/// navigation venue d'ailleurs (lien dans un e-mail, un autre site, le programme), sinon la
+/// personne paraît déconnectée en suivant un lien. Sans risque ici : toute modification
+/// exige le jeton anti-CSRF de la session, et Lax n'envoie jamais le cookie avec un POST
+/// venu d'un autre site.
+pub(super) fn session_cookie(token: &str, https: bool) -> String {
+    format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax{}", if https { "; Secure" } else { "" })
+}
+
+/// Page où revenir après la connexion : chemin local seulement (commence par un seul `/`,
+/// sans caractère de contrôle ni retour vers la connexion) ; sinon l'accueil.
+pub(super) fn safe_next(next: &str) -> &str {
+    let ok = next.starts_with('/')
+        && !next.starts_with("//")
+        && !next.starts_with("/\\")
+        && next.len() <= 2048
+        && !next.chars().any(|c| c.is_control() || c == '\\')
+        && !next.starts_with("/login")
+        && !next.starts_with("/sso");
+    if ok {
+        next
+    } else {
+        "/"
+    }
+}
+
+/// Une page demandée sans session renvoie vers la connexion : on y ajoute la page demandée
+/// (`/login?next=…`) pour y revenir une fois connecté.
+async fn remember_target(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let target = (req.method() == axum::http::Method::GET).then(|| req.uri().path_and_query().map(|p| p.as_str().to_string())).flatten();
+    let mut res = next.run(req).await;
+    if let Some(target) = target {
+        let to_login = res.status().is_redirection() && res.headers().get(header::LOCATION).is_some_and(|l| l == "/login");
+        if to_login && safe_next(&target) != "/" {
+            if let Ok(v) = HeaderValue::from_str(&format!("/login?next={}", enc(&target))) {
+                res.headers_mut().insert(header::LOCATION, v);
+            }
+        }
+    }
+    res
+}
+
+/// Connexion réussie par le formulaire : cookie de session posé, redirection (303) vers la
+/// page demandée (l'accueil sinon), comme avant pour les programmes déjà installés.
+pub(super) fn signed_in(st: &AppState, token: &str, next: &str) -> Response {
+    let mut res = Redirect::to(safe_next(next)).into_response();
+    if let Ok(v) = HeaderValue::from_str(&session_cookie(token, st.https)) {
+        res.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    res
+}
+
+/// Ouverture depuis le programme : cookie de session posé, puis la page demandée par une
+/// petite page (`meta refresh`) : la navigation suivante part de ce site, le cookie est donc
+/// envoyé même si l'ouverture venait d'un autre programme.
+fn signed_in_page(st: &AppState, token: &str, next: &str) -> Response {
+    let to = safe_next(next);
+    let body = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url={u}\"><title>Rusty Checklist</title></head><body><p><a href=\"{u}\">{go}</a></p></body></html>",
+        u = esc(to),
+        go = esc(&(st.t)("web.continue")),
+    );
+    let mut res = Html(body).into_response();
+    if let Ok(v) = HeaderValue::from_str(&session_cookie(token, st.https)) {
+        res.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    res
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct NextQuery {
+    next: String,
+}
+
+#[derive(Deserialize)]
+struct TicketForm {
+    csrf: String,
+}
+
+/// Le programme connecté demande un ticket pour ouvrir la vue web sans redemander le mot de
+/// passe (même compte ; jeton anti-CSRF de sa session exigé).
+async fn api_web_ticket(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<TicketForm>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    if !rusty_server::auth::constant_eq(&csrf, &f.csrf) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let ticket = rusty_server::auth::random_token();
+    if let Ok(mut t) = st.web_tickets.lock() {
+        let now = rusty_server::totp::now();
+        t.retain(|_, (_, at)| now.saturating_sub(*at) < TICKET_SECS);
+        t.insert(ticket.clone(), (who, now));
+    }
+    Json(crate::protocol::WebTicket { ticket }).into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SsoQuery {
+    t: String,
+    next: String,
+}
+
+/// Ouverture de la vue web depuis le programme : ticket valable une fois, 60 secondes ;
+/// sinon la page de connexion habituelle (qui ramènera à la même page).
+async fn sso(AxState(st): AxState<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<SsoQuery>) -> Response {
+    let now = rusty_server::totp::now();
+    let who = st.web_tickets.lock().ok().and_then(|mut t| t.remove(&q.t)).filter(|(_, at)| now.saturating_sub(*at) < TICKET_SECS).map(|(w, _)| w);
+    // Compte supprimé entre-temps : pas de session.
+    let who = who.filter(|w| st.accounts.read().is_ok_and(|a| a.find(w).is_some()));
+    let Some(who) = who else {
+        return Redirect::to(&format!("/login?next={}", enc(safe_next(&q.next)))).into_response();
+    };
+    crate::activity!(st, "Connexion de {who} depuis {ip} (ouverte depuis le programme)", ip = addr.ip());
+    let (token, _) = st.sessions.create(who);
+    signed_in_page(&st, &token, &q.next)
 }
 
 pub(super) fn forbidden(st: &AppState) -> Response {
@@ -223,15 +353,15 @@ fn page_full(st: &AppState, title: &str, user: &str, body: &str, csrf: Option<&s
 
 // ─── Connexion ────────────────────────────────────────────────────────────────
 
-async fn login_page(AxState(st): AxState<Arc<AppState>>) -> Html<String> {
-    Html(login_html(&st, None, ""))
+async fn login_page(AxState(st): AxState<Arc<AppState>>, Query(q): Query<NextQuery>) -> Html<String> {
+    Html(login_html(&st, None, "", &q.next))
 }
 
 /// Formulaire de connexion. Champs nommés et marqués selon les conventions (`id`/`name`
 /// « username » et « password », `autocomplete`, étiquettes liées) pour que les
 /// gestionnaires de mots de passe les reconnaissent, les remplissent et proposent de les
 /// enregistrer ; après un échec, le nom reste rempli.
-fn login_html(st: &AppState, error: Option<&str>, username: &str) -> String {
+fn login_html(st: &AppState, error: Option<&str>, username: &str, next: &str) -> String {
     let t = &st.t;
     let mut err = error.map(|e| format!("<p class=\"error\" role=\"alert\">{}</p>", esc(e))).unwrap_or_default();
     // Aucun compte (serveur neuf, ou comptes de l'ancien programme non repris) : personne ne
@@ -245,7 +375,9 @@ fn login_html(st: &AppState, error: Option<&str>, username: &str) -> String {
          <input id=\"username\" name=\"username\" type=\"text\" value=\"{name}\" autocomplete=\"username\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\" required maxlength=\"64\" autofocus>\
          <label for=\"password\">{pass}</label>\
          <input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required maxlength=\"256\">\
+         <input type=\"hidden\" name=\"next\" value=\"{next}\">\
          <button type=\"submit\" class=\"primary\">{go}</button><p class=\"muted server-id\">{server_id}</p></form>",
+        next = esc(safe_next(next)),
         server_id = esc(&format!("{} {}", crate::app::APP_NAME, crate::app::VERSION)),
         name = esc(username),
         title = esc(&t("web.login")),
@@ -262,31 +394,30 @@ struct LoginForm {
     #[serde(alias = "name")]
     username: String,
     password: String,
+    /// Page où revenir une fois connecté (champ caché ; absent des anciennes pages).
+    #[serde(default)]
+    next: String,
 }
 
 async fn login(AxState(st): AxState<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Form(f): Form<LoginForm>) -> Response {
     let ip = addr.ip();
     if st.sessions.locked(ip) {
-        return (StatusCode::TOO_MANY_REQUESTS, Html(login_html(&st, Some(&(st.t)("web.locked")), &f.username))).into_response();
+        return (StatusCode::TOO_MANY_REQUESTS, Html(login_html(&st, Some(&(st.t)("web.locked")), &f.username, &f.next))).into_response();
     }
     let who = st.accounts.read().ok().and_then(|a| a.login(&f.username, &f.password));
     let Some(who) = who else {
         st.sessions.failed(ip);
         crate::activity!(st, "Connexion refusée depuis {ip}");
-        return (StatusCode::UNAUTHORIZED, Html(login_html(&st, Some(&(st.t)("web.login_failed")), &f.username))).into_response();
+        return (StatusCode::UNAUTHORIZED, Html(login_html(&st, Some(&(st.t)("web.login_failed")), &f.username, &f.next))).into_response();
     };
     // Double authentification active : la session attend le code (second pas).
-    if let Some(res) = super::account::second_step(&st, &who) {
+    if let Some(res) = super::account::second_step(&st, &who, &f.next) {
         return res;
     }
     st.sessions.succeeded(ip);
     crate::activity!(st, "Connexion de {who} depuis {ip}");
     let (token, _) = st.sessions.create(who);
-    let mut res = Redirect::to("/").into_response();
-    if let Ok(v) = HeaderValue::from_str(&rusty_server::web::session_cookie(COOKIE, &token, st.https)) {
-        res.headers_mut().insert(header::SET_COOKIE, v);
-    }
-    res
+    signed_in(&st, &token, &f.next)
 }
 
 #[derive(Deserialize)]
@@ -304,7 +435,7 @@ async fn logout(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f)
         }
     }
     let mut res = to_login();
-    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("rcl_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"));
+    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("rcl_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"));
     res
 }
 
