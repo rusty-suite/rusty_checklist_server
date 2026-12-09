@@ -264,6 +264,7 @@ password_changed = "Password of {name} changed and saved: use it to sign in now.
 error_save_accounts = "Accounts not saved, nothing changed"
 
 [web]
+continue = "Continue"
 quick_access = "Quick access"
 server_folders = "Server folders"
 col_name = "Name"
@@ -608,3 +609,9 @@ open_dir = "Open the folder"
 days_kept = "{n} day(s) in the log"
 exported = "Activity log exported ({n} day(s))"
 export_failed = "Export impossible"
+
+[field]
+calendar = "Choose a date"
+generate = "Generate a password"
+copy = "Copy the password"
+locked = "Password locked: kept (unlocked in the program)"

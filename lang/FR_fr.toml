@@ -264,6 +264,7 @@ password_changed = "Mot de passe de {name} changé et enregistré : utilisez-le 
 error_save_accounts = "Comptes non enregistrés, rien n'a changé"
 
 [web]
+continue = "Continuer"
 quick_access = "Accès rapide"
 server_folders = "Dossiers du serveur"
 col_name = "Nom"
@@ -608,3 +609,9 @@ open_dir = "Ouvrir le dossier"
 days_kept = "{n} jour(s) dans le journal"
 exported = "Journal d'activité exporté ({n} jour(s))"
 export_failed = "Export impossible"
+
+[field]
+calendar = "Choisir une date"
+generate = "Générer un mot de passe"
+copy = "Copier le mot de passe"
+locked = "Mot de passe verrouillé : conservé (se déverrouille dans le programme)"

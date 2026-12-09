@@ -264,6 +264,7 @@ password_changed = "Password di {name} cambiata e salvata: usala subito per acce
 error_save_accounts = "Account non salvati, nulla è cambiato"
 
 [web]
+continue = "Continua"
 quick_access = "Accesso rapido"
 server_folders = "Cartelle del server"
 col_name = "Nome"
@@ -608,3 +609,9 @@ open_dir = "Apri la cartella"
 days_kept = "{n} giorno/i nel registro"
 exported = "Registro delle attività esportato ({n} giorno/i)"
 export_failed = "Esportazione impossibile"
+
+[field]
+calendar = "Scegli una data"
+generate = "Genera una password"
+copy = "Copia la password"
+locked = "Password bloccata: conservata (si sblocca nel programma)"

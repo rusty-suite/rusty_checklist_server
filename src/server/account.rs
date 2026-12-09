@@ -3,9 +3,9 @@
 //! authentification, réglages des notifications), second pas de connexion par code
 //! temporaire, cloche de notifications et envoi des notifications.
 
-use super::web::{csrf_ok, esc, forbidden, page, session, to_login, AppState, COOKIE};
+use super::web::{csrf_ok, esc, forbidden, page, session, to_login, AppState};
 use axum::extract::{Form, Multipart, Path as UrlPath, Query, State as AxState};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::Json;
 use rusty_server::notify::Notifications;
@@ -85,13 +85,13 @@ pub fn reload(st: &AppState) {
 
 /// Mot de passe accepté : si la double authentification est active, la session n'est créée
 /// qu'après le code (page du second pas, jeton de 5 minutes). Sinon, `None`.
-pub fn second_step(st: &AppState, who: &str) -> Option<Response> {
+pub fn second_step(st: &AppState, who: &str, next: &str) -> Option<Response> {
     st.profiles.read().ok()?.get(who).totp.as_ref()?;
     let token = rusty_server::auth::random_token();
     if let Ok(mut p) = st.pending_logins.lock() {
         let now = rusty_server::totp::now();
-        p.retain(|_, (_, at)| now.saturating_sub(*at) < PENDING_SECS);
-        p.insert(token.clone(), (who.to_string(), now));
+        p.retain(|_, (_, at, _)| now.saturating_sub(*at) < PENDING_SECS);
+        p.insert(token.clone(), (who.to_string(), now, next.to_string()));
     }
     Some(Html(totp_html(st, &token, None)).into_response())
 }
@@ -125,8 +125,8 @@ pub async fn login_code(AxState(st): AxState<Arc<AppState>>, axum::extract::Conn
         return (StatusCode::TOO_MANY_REQUESTS, Html(totp_html(&st, &f.token, Some(&(st.t)("web.locked"))))).into_response();
     }
     let now = rusty_server::totp::now();
-    let who = st.pending_logins.lock().ok().and_then(|p| p.get(&f.token).filter(|(_, at)| now.saturating_sub(*at) < PENDING_SECS).map(|(w, _)| w.clone()));
-    let Some(who) = who else { return to_login() };
+    let pending = st.pending_logins.lock().ok().and_then(|p| p.get(&f.token).filter(|(_, at, _)| now.saturating_sub(*at) < PENDING_SECS).map(|(w, _, n)| (w.clone(), n.clone())));
+    let Some((who, next)) = pending else { return to_login() };
     let accepted = st.profiles.write().ok().and_then(|mut profiles| {
         let p = profiles.get(&who);
         let step = rusty_server::totp::verify(p.totp.as_deref()?, &f.code, now, p.totp_last)?;
@@ -145,11 +145,7 @@ pub async fn login_code(AxState(st): AxState<Arc<AppState>>, axum::extract::Conn
     st.sessions.succeeded(ip);
     crate::activity!(st, "Connexion de {who} depuis {ip} (double authentification)");
     let (token, _) = st.sessions.create(who);
-    let mut res = Redirect::to("/").into_response();
-    if let Ok(v) = HeaderValue::from_str(&rusty_server::web::session_cookie(COOKIE, &token, st.https)) {
-        res.headers_mut().insert(header::SET_COOKIE, v);
-    }
-    res
+    super::web::signed_in(&st, &token, &next)
 }
 
 // ─── Page « Mon compte » ────────────────────────────────────────────────────

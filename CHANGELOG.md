@@ -5,6 +5,19 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.9.0] - 2026-12-09
+
+### Ajouté
+- **Ouverture depuis le programme sans reconnexion** : ticket à usage unique valable une minute (`/api/web_ticket`, `/sso`), utilisé par Rusty Checklist v0.21.
+- Page web d'une liste : **champ Date** avec calendrier (sélecteur du navigateur, `jj.mm.aaaa`) et **champ Mot de passe** (masqué hors saisie, « Générer », « Copier » ; verrouillé : lecture seule), comme dans le programme Rusty Checklist v0.21.
+
+### Modifié
+- Lignes faites d'un seul commentaire HTML (réglage `<!-- keep-sections -->`…) : non affichées.
+- Bibliothèque commune `checklist_core` à jour (types de champ, réglage des sections).
+
+### Corrigé
+- **Connexion et adresses** : une page demandée sans être connecté (lien vers une liste) ramène à cette page après la connexion, double authentification comprise, au lieu de l'accueil ; le cookie de session passe en `SameSite=Lax`, un lien venu d'un e-mail, d'un autre site ou du programme ne fait plus paraître déconnecté (les modifications restent protégées par le jeton anti-CSRF).
+
 ## [0.8.0] - 2026-12-06
 
 ### Ajouté
