@@ -264,6 +264,11 @@ password_changed = "Password of {name} changed and saved: use it to sign in now.
 error_save_accounts = "Accounts not saved, nothing changed"
 
 [web]
+finished_lists = "Finished lists"
+edit_structure = "Change the structure"
+finish = "Mark as finished"
+reopen = "Reopen"
+template_lists = "My lists of this template"
 continue = "Continue"
 quick_access = "Quick access"
 server_folders = "Server folders"

@@ -509,20 +509,55 @@
       do { crypto.getRandomValues(b); } while (b[0] >= limit);
       return b[0] % n;
     }
-    function newPassword(len) {
-      var all = PW.join("");
-      for (;;) {
-        var out = "";
-        for (var i = 0; i < len; i++) out += all[uniform(all.length)];
-        if (PW.every(function (c) { return out.split("").some(function (ch) { return c.indexOf(ch) >= 0; }); })) return out;
+    // Réglages du champ (data-gen, mêmes mots que la marque du fichier) : par défaut 2 mots
+    // inventés prononçables, un chiffre collé à la fin de chaque mot, séparés par « - ».
+    function genSpec(text) {
+      var g = { chars: false, count: 2, sep: "-", digits: true, symbols: false, upper: false };
+      var words = (text || "").split(/\s+/).filter(Boolean);
+      if (words.some(function (w) { return w.indexOf("chars=") === 0; })) { g = { chars: true, count: 16, sep: "", digits: true, symbols: true, upper: true }; }
+      var seps = { dash: "-", space: " ", underscore: "_", dot: ".", none: "" };
+      words.forEach(function (w) {
+        var kv = w.split("=");
+        if (kv[0] === "words" || kv[0] === "chars") { var n = parseInt(kv[1], 10); if (n > 0) g.count = g.chars ? Math.min(Math.max(n, 8), 64) : Math.min(n, 8); }
+        else if (kv[0] === "sep" && kv[1] in seps) g.sep = seps[kv[1]];
+        else if (w === "digits") g.digits = true; else if (w === "nodigits") g.digits = false;
+        else if (w === "symbols") g.symbols = true; else if (w === "nosymbols") g.symbols = false;
+        else if (w === "upper") g.upper = true; else if (w === "noupper") g.upper = false;
+      });
+      return g;
+    }
+    function pick(set) { return set[uniform(set.length)]; }
+    function generate(spec) {
+      var g = genSpec(spec);
+      if (g.chars) {
+        var classes = [PW[0]];
+        if (g.upper) classes.push(PW[1]);
+        if (g.digits) classes.push(PW[2]);
+        if (g.symbols) classes.push(PW[3]);
+        var all = classes.join("");
+        for (;;) {
+          var s = "";
+          for (var i = 0; i < g.count; i++) s += pick(all);
+          if (classes.every(function (c) { return s.split("").some(function (ch) { return c.indexOf(ch) >= 0; }); })) return s;
+        }
       }
+      var out = [];
+      for (var k = 0; k < g.count; k++) {
+        var w = "";
+        for (var y = 0; y < 3; y++) w += pick("bcdfghjkmnprstvwz") + pick("aeiou");
+        if (g.upper) w = w.charAt(0).toUpperCase() + w.slice(1);
+        if (g.digits) w += pick(PW[2]);
+        if (g.symbols) w += pick(PW[3]);
+        out.push(w);
+      }
+      return out.join(g.sep);
     }
     document.querySelectorAll(".item .note[data-pw]").forEach(function (input) {
       input.addEventListener("focus", function () { input.type = "text"; });
       input.addEventListener("blur", function () { input.type = "password"; });
     });
     document.querySelectorAll(".item .gen").forEach(function (btn) {
-      btn.addEventListener("click", function () { setValue(btn.closest(".item").querySelector(".note"), newPassword(16)); });
+      btn.addEventListener("click", function () { setValue(btn.closest(".item").querySelector(".note"), generate(btn.getAttribute("data-gen"))); });
     });
     document.querySelectorAll(".item .copy").forEach(function (btn) {
       btn.addEventListener("click", function () {

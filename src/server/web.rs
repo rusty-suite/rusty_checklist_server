@@ -776,6 +776,8 @@ fn open_lists_of(st: &AppState, who: &str, copies: &super::copies::Copies, sourc
 /// Mes listes, classées : en cours (les miennes), on m'a invité, j'ai invité.
 struct MyLists {
     progress: Vec<Card>,
+    /// Mes listes marquées terminées (rangées à part).
+    finished: Vec<Card>,
     invited: Vec<Card>,
     by_me: Vec<Card>,
 }
@@ -784,10 +786,15 @@ struct MyLists {
 /// qui), une liste partagée par quelqu'un d'autre dans « on m'a invité » (par qui).
 fn my_lists(st: &AppState, who: &str) -> MyLists {
     let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
-    let mut out = MyLists { progress: Vec::new(), invited: Vec::new(), by_me: Vec::new() };
+    let mut out = MyLists { progress: Vec::new(), finished: Vec::new(), invited: Vec::new(), by_me: Vec::new() };
+    let copies = copies_of(st, who);
     for mut c in my_checklists(st, who) {
         if c.state != CardState::Shared {
-            out.progress.push(c);
+            if c.url.strip_prefix("~/").is_some_and(|f| copies.is_finished(f)) {
+                out.finished.push(c);
+            } else {
+                out.progress.push(c);
+            }
             continue;
         }
         let a = shares.audience(&c.url);
@@ -932,6 +939,9 @@ async fn home(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Respon
     let table = if mine.progress.is_empty() { format!("<p class=\"msg\">{}</p>", esc(&t("web.no_mine"))) } else { explorer::table(&st, &rows(&mine.progress)) };
     // Mes partages : où l'on m'a invité (par qui), puis ce que j'ai partagé (avec qui).
     let mut extra = String::new();
+    if !mine.finished.is_empty() {
+        extra.push_str(&format!("<h2>{}</h2>{}", esc(&t("web.finished_lists")), explorer::table(&st, &rows(&mine.finished))));
+    }
     if !mine.invited.is_empty() || !mine.by_me.is_empty() {
         extra.push_str(&format!("<h2>{}</h2>", esc(&t("web.my_shares"))));
         if !mine.invited.is_empty() {
@@ -1040,6 +1050,10 @@ async fn folder(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath
         // puis celles où l'on m'a invité.
         let lists = my_lists(&st, &who);
         rows = lists.progress.iter().chain(&lists.by_me).map(|c| explorer::card_row(&st, &who, c, &csrf)).collect();
+        if !lists.finished.is_empty() {
+            let finished: String = lists.finished.iter().map(|c| explorer::card_row(&st, &who, c, &csrf)).collect();
+            extra.push_str(&format!("<h2>{}</h2>{}", esc(&t("web.finished_lists")), explorer::table(&st, &finished)));
+        }
         if !lists.invited.is_empty() {
             let invited: String = lists.invited.iter().map(|c| explorer::card_row(&st, &who, c, &csrf)).collect();
             extra.push_str(&format!("<h2>{}</h2>{}", esc(&t("web.invited_me")), explorer::table(&st, &invited)));
@@ -1185,10 +1199,10 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
     // le modèle reste visible sur demande (« Voir le modèle »).
     let copies = copies_of(&st, &who);
     let my_list = if !tg.mine && !a.shared && (a.copy || a.view) { my_list_of(&st, &who, &copies, &tg.rel) } else { None };
-    let viewing_template = vq.view.as_deref() == Some("template");
-    if let (Some(list), false) = (&my_list, viewing_template) {
-        return Redirect::to(&format!("/l/{}", path_url(list))).into_response();
-    }
+    // Le modèle s'ouvre toujours (comme dans le programme) : ses listes en cours sont listées
+    // dessous, avec « Nouvelle liste » ; plus de renvoi automatique vers sa liste.
+    let _ = vq.view.as_deref();
+    let template_lists: Vec<String> = if !tg.mine && !a.shared { open_lists_of(&st, &who, &copies, &tg.rel) } else { Vec::new() };
     // Modèle d'origine de la liste affichée (sa copie, ou une liste partagée par « Inviter… »).
     let source = if tg.mine {
         copies.info(&tg.rel).map(|c| c.source.clone())
@@ -1221,7 +1235,7 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
     };
     // Modèle : la première modification crée la copie personnelle (l'original ne change pas) ;
     // si l'on a déjà sa liste, le modèle se regarde sans se remplir.
-    let auto_copy = a.copy && my_list.is_none();
+    let auto_copy = a.copy && my_list.is_none() && template_lists.is_empty();
     let editable = a.fill || auto_copy;
     let explain = if my_list.is_some() { "web.explain_template_view" } else if tg.mine && source.is_some() { "web.explain_my_list" } else { explain };
     // Nom affiché et propriétaire (sa liste, ou la personne qui a partagé la liste).
@@ -1229,8 +1243,36 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
     let owner = if tg.mine { who.clone() } else if a.shared { st.shares.read().map(|s| s.audience(&tg.rel).owner).unwrap_or_default() } else { String::new() };
     let can_rename = tg.mine || (a.shared && a.edit_audience);
     let mut actions = String::new();
-    if let Some(list) = &my_list {
-        actions.push_str(&format!("<a class=\"button primary\" href=\"/l/{}\">{}</a>", path_url(list), esc(&t("web.back_to_my_list"))));
+    // Mes listes en cours de ce modèle (et la liste partagée qui en vient), à ouvrir.
+    let mut links: Vec<(String, String)> = template_lists.iter().map(|f| (format!("~/{f}"), copies.display_name(f))).collect();
+    if let Some(l) = my_list.as_ref().filter(|l| !l.starts_with('~')) {
+        let name = st.shares.read().map(|s| shared_name(&s, l)).unwrap_or_default();
+        links.push((l.clone(), name));
+    }
+    if !links.is_empty() {
+        let items: String = links.iter().map(|(u, n)| format!("<li><a href=\"/l/{}\">{}</a></li>", path_url(u), esc(n))).collect();
+        actions.push_str(&format!("<details class=\"template-lists\" open><summary class=\"button\">{}</summary><ul>{items}</ul></details>", esc(&t("web.template_lists"))));
+    }
+    if a.copy && !tg.mine && !a.shared {
+        // Nouvelle liste depuis ce modèle (une par client…).
+        actions.push_str(&format!(
+            "<form method=\"post\" action=\"/api/use\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{c}\"><input type=\"hidden\" name=\"path\" value=\"{p}\"><input type=\"hidden\" name=\"new\" value=\"1\"><button class=\"primary\">{l}</button></form>",
+            c = esc(&csrf),
+            p = esc(&tg.rel),
+            l = esc(&t("web.new_list"))
+        ));
+    }
+    // Sa propre liste (non partagée) : structure modifiable, terminée / rouverte.
+    if tg.mine && !a.shared {
+        actions.push_str(&format!("<a class=\"button\" href=\"/e/{}\">{}</a>", path_url(&tg.url_path()), esc(&t("web.edit_structure"))));
+        let finished = copies.is_finished(&tg.rel);
+        actions.push_str(&format!(
+            "<form method=\"post\" action=\"/api/finish\" class=\"inline\"><input type=\"hidden\" name=\"csrf\" value=\"{c}\"><input type=\"hidden\" name=\"path\" value=\"{p}\"><input type=\"hidden\" name=\"finished\" value=\"{v}\"><input type=\"hidden\" name=\"back\" value=\"1\"><button>{l}</button></form>",
+            c = esc(&csrf),
+            p = esc(&tg.url_path()),
+            v = if finished { "0" } else { "1" },
+            l = esc(&t(if finished { "web.reopen" } else { "web.finish" }))
+        ));
     }
     // « Inviter… » : sa liste devient partagée avec les personnes choisies ; sur une liste
     // déjà partagée, change avec qui (personne qui l'a partagée, gestionnaire).
@@ -1374,7 +1416,7 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
                     note = esc(&it.note),
                     ph = esc(&t(if it.kind == ItemKind::Field { "list.field_hint" } else { "list.note_hint" })),
                     // Mot de passe verrouillé : conservé, plus modifiable ici.
-                    ro = if editable && input != (FieldInput::Password { locked: true }) { "" } else { " readonly" },
+                    ro = if editable && !matches!(input, FieldInput::Password { locked: true, .. }) { "" } else { " readonly" },
                 ));
             }
             // Commentaire seul (réglage du document) : invisible, comme en Markdown.
@@ -1409,13 +1451,16 @@ fn field_tools(input: FieldInput, editable: bool, t: &dyn Fn(&str) -> String) ->
             "<button type=\"button\" class=\"ftool cal\" title=\"{tip}\"{dis}>{CAL}</button><input type=\"date\" class=\"cal-pick\" tabindex=\"-1\" aria-hidden=\"true\">",
             tip = esc(&t("field.calendar"))
         ),
-        FieldInput::Password { locked } => {
+        FieldInput::Password { locked, gen } => {
             let gen_dis = if editable && !locked { "" } else { " disabled" };
+            // Réglages de génération du champ (mêmes mots que la marque), lus par app.js.
+            let spec = crate::markdown::gen_tokens(gen).join(" ");
             let lock = if locked { format!("<span class=\"ftool locked\" title=\"{}\">{LOCK}</span>", esc(&t("field.locked"))) } else { String::new() };
             format!(
-                "<button type=\"button\" class=\"ftool gen\" title=\"{g}\"{gen_dis}>{GEN}</button><button type=\"button\" class=\"ftool copy\" title=\"{c}\">{COPY}</button>{lock}",
+                "<button type=\"button\" class=\"ftool gen\" data-gen=\"{spec}\" title=\"{g}\"{gen_dis}>{GEN}</button><button type=\"button\" class=\"ftool copy\" title=\"{c}\">{COPY}</button>{lock}",
                 g = esc(&t("field.generate")),
-                c = esc(&t("field.copy"))
+                c = esc(&t("field.copy")),
+                spec = esc(&spec)
             )
         }
     }
@@ -1507,12 +1552,15 @@ async fn export_list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Ur
 /// texte), enregistré par le serveur seulement si le modèle n'a pas changé entre-temps.
 async fn template_editor(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(path): UrlPath<String>) -> Response {
     let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
-    let Some(tg) = target(&st, &who, &path).filter(|tg| !tg.mine) else { return forbidden(&st) };
-    if !access(&st, &who, &tg).edit_template {
+    let Some(tg) = target(&st, &who, &path) else { return forbidden(&st) };
+    // Modèle : droit « Modifier les modèles » ; sa propre liste (non partagée) : toujours.
+    let a = access(&st, &who, &tg);
+    let allowed = if tg.mine { !a.shared } else { a.edit_template };
+    if !allowed {
         return forbidden(&st);
     }
     let Some(text) = tg.store.read_text(&tg.rel) else { return forbidden(&st) };
-    Html(page(&st, &tg.rel, &who, &editor_html(&st, &who, &tg.rel, &text, &csrf, None), Some(&csrf))).into_response()
+    Html(page(&st, &tg.rel, &who, &editor_html(&st, &who, &tg.url_path(), &text, &csrf, None), Some(&csrf))).into_response()
 }
 
 /// Boutons d'insertion de l'éditeur : (clé de langue, texte inséré, en début de ligne, recul du
@@ -1553,7 +1601,7 @@ fn editor_html(st: &AppState, who: &str, rel: &str, text: &str, csrf: &str, mess
         base = esc(&super::store::content_hash(text)),
         text = esc(text),
         syntax_title = esc(&t("web.syntax")),
-        syntax = esc("# Titre\n## Section\n- [ ] Tâche   ([En cours] [Validé] [Annulé])\n- ( ) Choix OK / Pas OK   ((OK) (Pas OK))\n- Champ {}\n- [ ] Tâche {note}\n- [ ] Ligne non imprimée <!-- noprint -->\n---   (séparateur)"),
+        syntax = esc("# Titre\n## Section\n- [ ] Tâche   ([En cours] [Validé] [Annulé])\n- ( ) Choix OK / Pas OK   ((OK) (Pas OK))\n- Champ {}\n- Date {} <!-- date -->\n- Mot de passe {} <!-- password -->   (words=3 sep=space chars=20 symbols upper nodigits locked)\n- [ ] Tâche {note}\n- [ ] Ligne non imprimée <!-- noprint -->\n<!-- keep-sections -->   (en tête : sections entières sur une page)\n---   (séparateur)"),
         save = esc(&t("web.save_template")),
         url = path_url(rel),
         cancel = esc(&t("web.cancel")),
@@ -1588,7 +1636,7 @@ async fn api_template(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, F
         super::store::ReplaceOutcome::Conflict => {
             // Le texte saisi n'est pas perdu : l'éditeur revient avec, sur la version actuelle.
             let current = tg.store.read_text(&tg.rel).unwrap_or_default();
-            let mut body = editor_html(&st, &who, &tg.rel, text, &csrf, Some(&(st.t)("web.template_conflict")));
+            let mut body = editor_html(&st, &who, &tg.url_path(), text, &csrf, Some(&(st.t)("web.template_conflict")));
             body = body.replace(&format!("name=\"base\" value=\"{}\"", esc(&super::store::content_hash(text))), &format!("name=\"base\" value=\"{}\"", esc(&super::store::content_hash(&current))));
             (StatusCode::CONFLICT, Html(page(&st, &tg.rel, &who, &body, Some(&csrf)))).into_response()
         }
@@ -2297,6 +2345,9 @@ struct FinishForm {
     csrf: String,
     path: String,
     finished: String,
+    /// Page web : revenir à la liste après l'enregistrement (le programme attend un 200).
+    #[serde(default)]
+    back: String,
 }
 
 /// Programme : marque une de mes listes terminée (`finished=1`) ou la rouvre.
@@ -2315,6 +2366,7 @@ async fn api_finish(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, For
     let mut copies = super::copies::Copies::load(&dir);
     copies.set_finished(file, f.finished == "1");
     match copies.save(&dir) {
+        Ok(()) if f.back == "1" => Redirect::to(&format!("/l/{}", path_url(&f.path))).into_response(),
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => {
             log::warn!("Liste non marquée terminée : {e}");
@@ -2458,7 +2510,8 @@ async fn api_home(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Re
     let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
     let lists = my_lists(&st, &who);
     Json(crate::protocol::Home {
-        mine: lists.progress.iter().map(|c| remote_entry(&st, &who, c)).collect(),
+        // Le programme range lui-même les terminées (champ `finished`).
+        mine: lists.progress.iter().chain(&lists.finished).map(|c| remote_entry(&st, &who, c)).collect(),
         shared_with_me: lists.invited.iter().map(|c| remote_entry(&st, &who, c)).collect(),
         shared_by_me: lists.by_me.iter().map(|c| remote_entry(&st, &who, c)).collect(),
         recent: Vec::new(),
@@ -2513,9 +2566,9 @@ mod tests {
         let t = |k: &str| k.to_string();
         assert_eq!(field_tools(FieldInput::Text, true, &t), "");
         assert!(field_tools(FieldInput::Date, true, &t).contains("class=\"cal-pick\""));
-        let open = field_tools(FieldInput::Password { locked: false }, true, &t);
+        let open = field_tools(FieldInput::password(), true, &t);
         assert!(open.contains("ftool gen") && !open.contains("gen\" title=\"field.generate\" disabled") && !open.contains("locked"));
-        let locked = field_tools(FieldInput::Password { locked: true }, true, &t);
+        let locked = field_tools(FieldInput::Password { locked: true, gen: crate::model::PwGen::default() }, true, &t);
         assert!(locked.contains("field.generate\" disabled") && locked.contains("ftool locked"), "{locked}");
     }
 
