@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.12.0] - 2026-12-09
+
 ### Ajouté
 - Pour le programme Rusty Checklist v0.24 : **plusieurs listes par modèle** (une par client…) ; **mes listes en cours d'un modèle** (`/api/copies`) ; listes **terminées** (`/api/finish`), rangées à part dans « Mes listes ». La page web garde une liste par modèle.
 
