@@ -123,6 +123,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -809,8 +810,8 @@ dependencies = [
 
 [[package]]
 name = "checklist_core"
-version = "0.20.0"
-source = "git+https://github.com/rusty-suite/rusty_checklist?rev=05ec7c72b34711124d7cf210244f91840e0e733f#05ec7c72b34711124d7cf210244f91840e0e733f"
+version = "0.23.0"
+source = "git+https://github.com/rusty-suite/rusty_checklist?rev=4f542f126d66a0db35279650d278f0a3c4df572e#4f542f126d66a0db35279650d278f0a3c4df572e"
 dependencies = [
  "percent-encoding",
  "rustls",
@@ -3401,7 +3402,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty_checklist_server"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "argon2",
  "axum",
@@ -3948,7 +3949,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",

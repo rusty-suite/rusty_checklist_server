@@ -1,6 +1,8 @@
-//! Copies personnelles des modèles : **une seule par modèle et par compte**, rangée sous un
-//! identifiant unique jamais affiché (`c-<16 caractères>.md`) ; l'utilisateur voit toujours
-//! le nom du modèle. Utiliser à nouveau un modèle rouvre sa liste au lieu d'en créer une autre.
+//! Copies personnelles des modèles, rangées sous un identifiant unique jamais affiché
+//! (`c-<16 caractères>.md`) ; l'utilisateur voit toujours le nom qu'il leur a donné. Sur la
+//! page web, utiliser à nouveau un modèle rouvre sa liste ; le programme peut en créer
+//! plusieurs (une par client…), retrouvées par modèle (`all_of_source`). Une liste peut être
+//! marquée « terminée » (rangée à part).
 //!
 //! L'index (`copies.toml`, dans l'espace personnel du compte, hors des fichiers listés)
 //! relie chaque copie à son modèle d'origine et à son nom affiché.
@@ -20,6 +22,10 @@ pub struct CopyInfo {
     /// l'arborescence partagée, et c'est toujours « la » liste du compte pour ce modèle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<String>,
+    /// Liste terminée : rangée à part dans « Mes listes », plus proposée parmi les listes
+    /// en cours de son modèle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +55,32 @@ impl Copies {
             return None;
         }
         self.copies.iter().find(|(f, c)| c.source == source && dir.join(f).is_file()).map(|(f, _)| f.clone())
+    }
+
+    /// Toutes mes copies d'un modèle (fichiers existants), les plus récentes d'abord.
+    pub fn all_of_source(&self, dir: &Path, source: &str) -> Vec<String> {
+        if source.is_empty() {
+            return Vec::new();
+        }
+        let mut v: Vec<(std::time::SystemTime, String)> = self
+            .copies
+            .iter()
+            .filter(|(f, c)| c.source == source && dir.join(f).is_file())
+            .map(|(f, _)| (std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), f.clone()))
+            .collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0));
+        v.into_iter().map(|(_, f)| f).collect()
+    }
+
+    /// Liste terminée ?
+    pub fn is_finished(&self, file: &str) -> bool {
+        self.copies.get(file).is_some_and(|c| c.finished)
+    }
+
+    /// Marque une liste de l'espace personnel terminée (ou la rouvre).
+    pub fn set_finished(&mut self, file: &str, finished: bool) {
+        let name = self.display_name(file);
+        self.copies.entry(file.to_string()).or_insert(CopyInfo { source: String::new(), name, shared: None, finished: false }).finished = finished;
     }
 
     /// Liste partagée issue de la copie d'un modèle (après « Inviter… »).
@@ -110,7 +142,7 @@ impl Copies {
         match self.copies.get_mut(file) {
             Some(c) => c.name = name.to_string(),
             None => {
-                self.copies.insert(file.to_string(), CopyInfo { source: String::new(), name: name.to_string(), shared: None });
+                self.copies.insert(file.to_string(), CopyInfo { source: String::new(), name: name.to_string(), shared: None, finished: false });
             }
         }
     }
@@ -150,7 +182,7 @@ mod tests {
         assert!(file.starts_with("c-") && file.len() == 21 && file.ends_with(".md"));
         assert_ne!(file, new_copy_file());
         let mut c = Copies::default();
-        c.add(&file, CopyInfo { source: "Clients/visite.md".into(), name: "visite".into(), shared: None });
+        c.add(&file, CopyInfo { source: "Clients/visite.md".into(), name: "visite".into(), shared: None, finished: false });
         // Le fichier n'existe pas encore : pas de copie connue.
         assert_eq!(c.of_source(&dir, "Clients/visite.md"), None);
         std::fs::write(dir.join(&file), "# Visite\n").unwrap();
