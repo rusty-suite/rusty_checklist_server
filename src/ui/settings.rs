@@ -16,6 +16,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let (checking, mut check_now) = (app.checking_update(), false);
     let signature = app.signature.clone();
     let mut export_log = false;
+    // Démarrer avec l'ordinateur : (installé ?, action en cours).
+    let startup = app_service_state(app);
+    let mut startup_set: Option<bool> = None;
     ui_kit::dialog(
         ctx,
         "settings",
@@ -24,6 +27,21 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         &mut open,
         |ui| {
             ui.spacing_mut().item_spacing.y = tk::SPACE_3;
+            // Démarrer avec l'ordinateur : le serveur tourne en service (Windows : tâche au
+            // démarrage ; Linux : systemd), même sans session ouverte.
+            let installed = startup.0;
+            let mut on = installed.unwrap_or(false);
+            let text = lang.t(if on { "settings.on" } else { "settings.off" });
+            ui_kit::setting_row(ui, &lang.t("service.start_with_pc"), Some(&lang.t("service.start_with_pc_help")), |ui| {
+                ui.add_enabled_ui(installed.is_some() && !startup.1, |ui| {
+                    if ui_kit::slider2(ui, &mut on, &text).changed() {
+                        startup_set = Some(on);
+                    }
+                });
+                if startup.1 {
+                    ui.spinner();
+                }
+            });
             ui_kit::setting_row(ui, &lang.t("settings.check_updates"), Some(&lang.t("settings.check_updates_help")), |ui| {
                 let text = lang.t(if check_updates { "settings.on" } else { "settings.off" });
                 ui_kit::slider2(ui, &mut check_updates, &text);
@@ -59,8 +77,18 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     if check_now {
         app.start_update_check(true);
     }
+    if let Some(on) = startup_set {
+        app.set_start_with_computer(on);
+    }
+
     if export_log {
         app.export_log();
     }
     app.show_settings = open;
+}
+
+/// État du réglage « Démarrer avec l'ordinateur » : (installé ? `None` tant qu'inconnu, action
+/// en cours).
+fn app_service_state(app: &App) -> (Option<bool>, bool) {
+    app.service.as_ref().map(|c| (c.installed(), c.busy())).unwrap_or((None, false))
 }
