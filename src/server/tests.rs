@@ -325,11 +325,11 @@ async fn templates_are_copied_never_changed() {
     // Une seule liste par modèle : l'utiliser à nouveau rouvre la même.
     let (_, headers, _) = call(&f.app, form("/api/use", &cookie, &format!("csrf={csrf}&path=Clients%2Fvisite.md"))).await;
     assert_eq!(headers.get(header::LOCATION).unwrap().to_str().unwrap(), first);
-    // Ouvrir le modèle mène à sa liste ; « voir le modèle » le montre en lecture seule.
-    let (status, headers, _) = call(&f.app, get("/l/Clients/visite.md", &cookie)).await;
-    assert_eq!((status, headers.get(header::LOCATION).unwrap().to_str().unwrap()), (StatusCode::SEE_OTHER, first.as_str()));
-    let (_, _, tpl) = call(&f.app, get("/l/Clients/visite.md?view=template", &cookie)).await;
-    assert!(tpl.contains("data-fill=\"false\"") && tpl.contains("web.back_to_my_list"), "{tpl}");
+    // Ouvrir le modèle montre le modèle (lecture seule : on a déjà une liste), avec « Mes
+    // listes de ce modèle » (lien vers la liste) et « Nouvelle liste ».
+    let (status, _, tpl) = call(&f.app, get("/l/Clients/visite.md", &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(tpl.contains("data-fill=\"false\"") && tpl.contains("web.template_lists") && tpl.contains(&format!("href=\"{first}\"")) && tpl.contains("web.new_list"), "{tpl}");
     // L'accueil montre la checklist de travail sous son propre nom (modèle + date), avec le
     // modèle d'origine en précision, jamais l'identifiant.
     let (_, _, home) = call(&f.app, get("/", &cookie)).await;
@@ -378,9 +378,10 @@ async fn inviting_turns_my_list_into_a_shared_one_and_never_changes_the_template
     assert!(shared_url.starts_with("/l/Clients/s"), "identifiant caché dans le dossier du modèle : {shared_url}");
     assert!(!f.data.join("personal/u_chef").join(&copy).exists(), "une seule version");
     assert_eq!(std::fs::read_to_string(f.root.join("Clients/visite.md")).unwrap(), original, "modèle intact");
-    // Ouvrir le modèle mène Chef à sa liste (devenue partagée), avec son état.
-    let (status, headers, _) = call(&f.app, get("/l/Clients/visite.md", &chef)).await;
-    assert_eq!((status, headers.get(header::LOCATION).unwrap().to_str().unwrap()), (StatusCode::SEE_OTHER, shared_url.as_str()));
+    // Le modèle montre à Chef sa liste (devenue partagée) parmi « Mes listes de ce modèle ».
+    let (status, _, tpl) = call(&f.app, get("/l/Clients/visite.md", &chef)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(tpl.contains(&format!("href=\"{shared_url}\"")), "{tpl}");
     // Alice la voit dans « Mes checklists », sous le nom du modèle, et la remplit.
     let (alice, acsrf) = login(&f.app, "alice").await;
     let (_, _, home) = call(&f.app, get("/", &alice)).await;
@@ -675,6 +676,37 @@ async fn program_makes_several_lists_per_template_and_finishes_them() {
     // Rouvrir ; une liste partagée ou un modèle ne se « termine » pas par ce chemin.
     assert_eq!(call(&f.app, finish("0")).await.0, StatusCode::OK);
     assert_eq!(call(&f.app, form("/api/finish", &alice, &format!("csrf={csrf}&path=Clients%2Faudit.md&finished=1"))).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn web_page_offers_structure_finish_and_password_settings() {
+    let f = fixture("parite");
+    let (alice, csrf) = login(&f.app, "alice").await;
+    call(&f.app, form("/api/use", &alice, &format!("csrf={csrf}&path=Clients%2Fvisite.md&new=1"))).await;
+    let copy = my_copy(&f, "alice", "Clients/visite.md");
+    let url = format!("/l/~/{}", rusty_server::web::enc(&copy));
+    // Sa liste : « Modifier la structure » (éditeur ouvert pour elle) et « Marquer comme terminée ».
+    let (_, _, page) = call(&f.app, get(&format!("/l/~/{copy}"), &alice)).await;
+    assert!(page.contains("web.edit_structure") && page.contains("web.finish"), "{page}");
+    let (status, _, editor) = call(&f.app, get(&format!("/e/~/{copy}"), &alice)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(editor.contains("name=\"path\" value=\"~/"), "{editor}");
+    // Un autre compte : son propre « ~ » (la liste d'Alice n'y est pas).
+    let (chef, _) = login(&f.app, "chef").await;
+    assert_ne!(call(&f.app, get(&format!("/e/~/{copy}"), &chef)).await.0, StatusCode::OK);
+    // Terminée depuis la page : retour à la liste, rangée à part à l'accueil.
+    let (status, headers, _) = call(&f.app, form("/api/finish", &alice, &format!("csrf={csrf}&path=~%2F{copy}&finished=1&back=1"))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers.get(header::LOCATION).unwrap().to_str().unwrap(), url);
+    let (_, _, home) = call(&f.app, get("/", &alice)).await;
+    assert!(home.contains("web.finished_lists"), "{home}");
+    // Champ mot de passe : réglages de génération transmis au navigateur.
+    let file = f.data.join("personal/u_alice").join(&copy);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}- Wi-Fi {{}} <!-- password words=3 sep=space -->
+")).unwrap();
+    let (_, _, page) = call(&f.app, get(&format!("/l/~/{copy}"), &alice)).await;
+    assert!(page.contains("data-gen=\"words=3 sep=space\""), "{page}");
 }
 
 #[tokio::test]

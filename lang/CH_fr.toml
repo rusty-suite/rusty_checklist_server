@@ -264,6 +264,11 @@ password_changed = "Mot de passe de {name} changé et enregistré : utilisez-le 
 error_save_accounts = "Comptes non enregistrés, rien n'a changé"
 
 [web]
+finished_lists = "Listes terminées"
+edit_structure = "Modifier la structure"
+finish = "Marquer comme terminée"
+reopen = "Rouvrir"
+template_lists = "Mes listes de ce modèle"
 continue = "Continuer"
 quick_access = "Accès rapide"
 server_folders = "Dossiers du serveur"

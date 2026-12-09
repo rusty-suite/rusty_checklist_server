@@ -264,6 +264,11 @@ password_changed = "Passwort von {name} geändert und gespeichert: ab sofort zur
 error_save_accounts = "Konten nicht gespeichert, nichts geändert"
 
 [web]
+finished_lists = "Abgeschlossene Listen"
+edit_structure = "Struktur ändern"
+finish = "Als abgeschlossen markieren"
+reopen = "Wieder öffnen"
+template_lists = "Meine Listen dieser Vorlage"
 continue = "Weiter"
 quick_access = "Schnellzugriff"
 server_folders = "Ordner des Servers"

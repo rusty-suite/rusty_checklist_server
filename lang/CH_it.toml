@@ -264,6 +264,11 @@ password_changed = "Password di {name} cambiata e salvata: usala subito per acce
 error_save_accounts = "Account non salvati, nulla è cambiato"
 
 [web]
+finished_lists = "Liste terminate"
+edit_structure = "Modifica la struttura"
+finish = "Segna come terminata"
+reopen = "Riapri"
+template_lists = "Le mie liste di questo modello"
 continue = "Continua"
 quick_access = "Accesso rapido"
 server_folders = "Cartelle del server"
