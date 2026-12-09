@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.13.0] - 2026-12-09
+
 ### Ajouté
 - Page web, **parité avec le programme** : sur un modèle, « Mes listes de ce modèle » et « Nouvelle liste » (une par client) ; sur sa liste, « Modifier la structure » et « Marquer comme terminée » / « Rouvrir » ; « Listes terminées » à part à l'accueil et dans Mes listes ; mots de passe générés selon les réglages du champ (comme le programme Rusty Checklist v0.25).
 
