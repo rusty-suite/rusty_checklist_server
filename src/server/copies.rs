@@ -147,6 +147,25 @@ impl Copies {
         }
     }
 
+    /// Fichiers cités par l'index.
+    pub fn files(&self) -> Vec<String> {
+        self.copies.keys().cloned().collect()
+    }
+
+    /// Le fichier d'une liste a été renommé : son entrée suit.
+    pub fn rename_file(&mut self, old: &str, new: &str) {
+        if let Some(info) = self.copies.remove(old) {
+            self.copies.insert(new.to_string(), info);
+        }
+    }
+
+    /// Oublie la liste partagée d'une copie (elle n'existe plus).
+    pub fn clear_shared(&mut self, file: &str) {
+        if let Some(c) = self.copies.get_mut(file) {
+            c.shared = None;
+        }
+    }
+
     pub fn add(&mut self, file: &str, info: CopyInfo) {
         self.copies.insert(file.to_string(), info);
     }
@@ -156,9 +175,48 @@ impl Copies {
     }
 }
 
-/// Nouvel identifiant de copie, jamais affiché : `c-` et 16 caractères hexadécimaux.
-pub fn new_copy_file() -> String {
-    new_hidden_file("c")
+/// Nouveau fichier de copie : identifiant caché (`c-` et 16 caractères hexadécimaux) suivi
+/// du nom choisi, lisible sur le disque (voir [`named_file`]).
+pub fn new_copy_file(name: &str) -> String {
+    let hidden = new_hidden_file("c");
+    named_file(&hidden[..18], name)
+}
+
+/// Longueur d'un identifiant caché (`c-` + 16 caractères hexadécimaux).
+const ID_LEN: usize = 18;
+/// Longueur maximale du nom lisible dans le nom de fichier.
+const NAME_MAX: usize = 80;
+
+/// Identifiant caché d'un fichier (`c-<16 hex>` ou `s-<16 hex>`), quel que soit le nom lisible
+/// qui le suit : c'est lui qui désigne la liste (le nom peut changer, l'adresse reste bonne).
+pub fn file_id(file: &str) -> Option<&str> {
+    let name = file.rsplit('/').next()?;
+    let id = name.get(..ID_LEN)?;
+    let hex = id.starts_with("c-") || id.starts_with("s-");
+    let rest = &name[ID_LEN..];
+    (hex && id[2..].chars().all(|c| c.is_ascii_hexdigit()) && (rest == ".md" || rest.starts_with('-'))).then_some(id)
+}
+
+/// Nom de fichier d'une liste : `<identifiant>-<nom>.md`, l'identifiant d'abord (il reste la
+/// clé), le nom nettoyé pour tous les systèmes (caractères interdits sous Windows remplacés).
+pub fn named_file(id: &str, name: &str) -> String {
+    let mut slug: String = name.chars().map(|c| if c.is_alphanumeric() || " -_().,'".contains(c) { c } else { '_' }).collect();
+    slug = slug.split_whitespace().collect::<Vec<_>>().join(" ");
+    let slug: String = slug.trim_matches(|c: char| c == '.' || c == ' ' || c == '_').chars().take(NAME_MAX).collect();
+    let slug = slug.trim_end_matches(|c: char| c == '.' || c == ' ');
+    if slug.is_empty() {
+        format!("{id}.md")
+    } else {
+        format!("{id}-{slug}.md")
+    }
+}
+
+/// Nom lisible écrit dans le nom du fichier (`c-<id>-Visite.md` → « Visite »), pour
+/// retrouver le nom si l'index est perdu.
+pub fn name_from_file(file: &str) -> Option<String> {
+    file_id(file)?;
+    let name = file.rsplit('/').next()?;
+    name.get(ID_LEN + 1..).map(|n| n.trim_end_matches(".md").to_string()).filter(|n| !n.is_empty())
 }
 
 /// Nom de fichier unique jamais affiché : `<préfixe>-` et 16 caractères hexadécimaux
@@ -167,6 +225,28 @@ pub fn new_hidden_file(prefix: &str) -> String {
     let token = rusty_server::auth::random_token();
     let hex = rusty_server::auth::token_hash(&token);
     format!("{prefix}-{}.md", &hex[..16])
+}
+
+/// Renomme le fichier `rel` de l'espace `dir` d'après `name` (identifiant gardé) ; renvoie le
+/// nouveau chemin s'il a changé. Fichier sans identifiant caché (liste créée sous son nom) :
+/// inchangé.
+pub fn rename_to_name(dir: &std::path::Path, rel: &str, name: &str) -> Option<String> {
+    let id = file_id(rel)?;
+    let file = named_file(id, name);
+    let new = match rel.rsplit_once('/') {
+        Some((d, _)) => format!("{d}/{file}"),
+        None => file,
+    };
+    if new == rel || dir.join(&new).exists() {
+        return None;
+    }
+    match std::fs::rename(dir.join(rel), dir.join(&new)) {
+        Ok(()) => Some(new),
+        Err(e) => {
+            log::warn!("Fichier non renommé : {e}");
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -178,9 +258,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rcl_copies_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let file = new_copy_file();
+        let file = new_copy_file("");
         assert!(file.starts_with("c-") && file.len() == 21 && file.ends_with(".md"));
-        assert_ne!(file, new_copy_file());
+        assert_ne!(file, new_copy_file(""));
+        // Nom choisi lisible après l'identifiant, caractères interdits remplacés.
+        let named = new_copy_file("Visite: ACME / lundi");
+        assert!(named.ends_with("-Visite_ ACME _ lundi.md"), "{named}");
+        assert_eq!(file_id(&named), Some(&named[..18]));
+        assert_eq!(name_from_file(&named).as_deref(), Some("Visite_ ACME _ lundi"));
+        assert_eq!(file_id("c-zz.md"), None);
+        assert_eq!(file_id("Mon audit.md"), None);
         let mut c = Copies::default();
         c.add(&file, CopyInfo { source: "Clients/visite.md".into(), name: "visite".into(), shared: None, finished: false });
         // Le fichier n'existe pas encore : pas de copie connue.

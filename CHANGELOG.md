@@ -5,6 +5,17 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+### Ajouté
+- **Dossiers cachés** : des dossiers de l'arborescence peuvent être cachés, ils ne sont alors jamais montrés ni ouverts (web et programme). Le dossier des espaces des comptes et les données du serveur sont toujours cachés, même s'ils se trouvent dans un dossier partagé.
+- **Maintenance** :
+  - « Vider le cache » : le serveur en marche relit partages et profils et oublie les espaces ouverts ;
+  - « Réparer les profils » : recrée un fichier de profils, un espace ou un index illisible ou manquant, répare les liens corrompus (modèle ou liste partagée introuvable) et renomme les fichiers mal nommés. Un fichier endommagé est toujours mis de côté, jamais effacé.
+- Les listes de l'espace d'un compte portent le nom choisi dans leur nom de fichier (`c-<identifiant>-<nom>.md`) ; un renommage renomme aussi le fichier, et une adresse déjà ouverte reste valable (la liste est retrouvée par son identifiant).
+
+### Corrigé
+- Un modèle s'affiche de nouveau lui-même ; écrire dedans crée une nouvelle copie (même si l'on a déjà des listes de ce modèle), où va la suite. La version 0.15.0 l'avait rendu en lecture seule.
+- Explorateurs web et programme : un modèle mène toujours au modèle, jamais à une de ses listes (un index de copies corrompu pouvait ouvrir une liste à sa place).
+
 ## [0.15.0] - 2026-12-10
 
 ### Ajouté

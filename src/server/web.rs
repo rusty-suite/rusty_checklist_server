@@ -506,8 +506,27 @@ fn target(st: &AppState, who: &str, path: &str) -> Option<Target> {
     };
     super::store::segments(rel)?;
     let store = if mine { personal_store(st, who)? } else { st.store.clone() };
-    Some(Target { store, rel: rel.to_string(), mine })
+    // Liste de l'espace personnel renommée depuis (nom lisible après l'identifiant) : elle est
+    // retrouvée par son identifiant caché, l'adresse d'un onglet ouvert reste bonne.
+    let rel = if mine { by_id(&store, rel) } else { rel.to_string() };
+    Some(Target { store, rel, mine })
 }
+
+/// `rel` s'il existe ; sinon le fichier du même dossier qui a le même identifiant caché.
+fn by_id(store: &Store, rel: &str) -> String {
+    if store.resolve(rel).is_some_and(|p| p.is_file()) {
+        return rel.to_string();
+    }
+    let Some(id) = super::copies::file_id(rel) else { return rel.to_string() };
+    let dir = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let found = store.resolve(dir).and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| super::copies::file_id(n) == Some(id));
+    match found {
+        Some(name) if dir.is_empty() => name,
+        Some(name) => format!("{dir}/{name}"),
+        None => rel.to_string(),
+    }
+}
+
 
 /// Magasin de l'espace personnel d'un compte (créé à la première utilisation).
 /// Dossier de l'espace personnel d'un compte.
@@ -759,8 +778,12 @@ fn my_list_of(st: &AppState, who: &str, copies: &super::copies::Copies, source: 
     copies.shared_of(source).filter(|p| st.shares.read().is_ok_and(|s| s.is_shared(p)) && visible(st, who, p))
 }
 
-/// Carte d'une liste de l'arborescence partagée, pour ce compte (`None` : invisible).
-fn shared_tree_card(st: &AppState, who: &str, copies: &super::copies::Copies, shares: &super::shares::Shares, rel: &str, progress: Option<(usize, usize, usize)>) -> Option<Card> {
+/// Carte d'une liste de l'arborescence partagée, pour ce compte (`None` : invisible) : une
+/// liste partagée reste la liste partagée, un modèle reste **le modèle** (jamais une de mes
+/// listes à sa place : on ouvre le modèle, l'écrire crée une copie ; ses listes en cours se
+/// trouvent dans « Mes listes » et sur la page du modèle). Même règle pour la page web, la
+/// navigation du programme et la recherche.
+fn tree_card(st: &AppState, who: &str, shares: &super::shares::Shares, rel: &str, progress: Option<(usize, usize, usize)>) -> Option<Card> {
     if !visible(st, who, rel) {
         return None;
     }
@@ -768,28 +791,6 @@ fn shared_tree_card(st: &AppState, who: &str, copies: &super::copies::Copies, sh
         let a = shares.audience(rel);
         let sub = if a.restricted() { audience_text(st, &a) } else { String::new() };
         return Some(Card { url: rel.to_string(), name: shared_name(shares, rel), sub, progress, state: CardState::Shared, modified: modified_of(st.store.resolve(rel)) });
-    }
-    // Modèle : sa liste s'il l'a commencée, sinon « à commencer ».
-    match my_list_of(st, who, copies, rel) {
-        Some(url) => {
-            let t = target(st, who, &url)?;
-            let progress = t.store.read(&t.rel).map(|(d, _)| super::store::progress_of(&d));
-            let state = if t.mine { CardState::Progress } else { CardState::Shared };
-            Some(Card { url, name: stem_of(rel), sub: String::new(), progress, state, modified: modified_of(t.store.resolve(&t.rel)) })
-        }
-        None => Some(Card { url: rel.to_string(), name: stem_of(rel), sub: String::new(), progress, state: CardState::Start, modified: modified_of(st.store.resolve(rel)) }),
-    }
-}
-
-/// Navigation du programme : un modèle reste **le modèle** (on l'ouvre pour l'utiliser ou
-/// l'éditer ; ses listes en cours se trouvent par le clic droit et dans « Mes listes ») ;
-/// une liste partagée reste la liste partagée.
-fn template_first_card(st: &AppState, who: &str, copies: &super::copies::Copies, shares: &super::shares::Shares, rel: &str, progress: Option<(usize, usize, usize)>) -> Option<Card> {
-    if !visible(st, who, rel) {
-        return None;
-    }
-    if shares.is_shared(rel) {
-        return shared_tree_card(st, who, copies, shares, rel, progress);
     }
     Some(Card { url: rel.to_string(), name: stem_of(rel), sub: String::new(), progress, state: CardState::Start, modified: modified_of(st.store.resolve(rel)) })
 }
@@ -856,7 +857,7 @@ fn my_checklists(st: &AppState, who: &str) -> Vec<Card> {
     shared.dedup();
     for p in shared {
         let progress = st.store.read(&p).map(|(d, _)| super::store::progress_of(&d));
-        if let Some(c) = shared_tree_card(st, who, &copies, &shares, &p, progress) {
+        if let Some(c) = tree_card(st, who, &shares, &p, progress) {
             cards.push(c);
         }
     }
@@ -1100,14 +1101,13 @@ async fn folder(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath
     } else {
         // Dossiers montrés s'ils contiennent un élément accessible ; listes, si elles sont lisibles.
         let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
-        let copies = copies_of(&st, &who);
         let (mut dirs, mut lists) = (String::new(), String::new());
         for e in st.store.list_dir(&tg.rel).unwrap_or_default() {
             if e.is_dir {
                 if !perms(&st, &who, &e.path).is_empty() {
                     dirs.push_str(&explorer::folder_row(&st, &e.path, &e.name));
                 }
-            } else if let Some(c) = shared_tree_card(&st, &who, &copies, &shares, &e.path, e.progress) {
+            } else if let Some(c) = tree_card(&st, &who, &shares, &e.path, e.progress) {
                 lists.push_str(&explorer::card_row(&st, &who, &c, &csrf));
             }
         }
@@ -1164,9 +1164,8 @@ async fn summary(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Res
         }
         body.push_str("</div>");
     }
-    let copies = copies_of(&st, &who);
     let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
-    let cards: Vec<Card> = st.store.all_lists(&|p| visible(&st, &who, p)).iter().filter_map(|e| shared_tree_card(&st, &who, &copies, &shares, &e.path, e.progress)).collect();
+    let cards: Vec<Card> = st.store.all_lists(&|p| visible(&st, &who, p)).iter().filter_map(|e| tree_card(&st, &who, &shares, &e.path, e.progress)).collect();
     body.push_str(&format!("<h2>{}</h2>", esc(&t("web.folders"))));
     if cards.is_empty() {
         body.push_str(&format!("<p class=\"msg\">{}</p>", esc(&t("web.empty_folder"))));
@@ -1254,13 +1253,17 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
         "web.explain_mine"
     } else if a.shared {
         if a.fill { "web.explain_shared" } else { "web.explain_shared_ro" }
+    } else if a.copy {
+        "web.explain_template_auto"
     } else {
         "web.explain_template"
     };
-    // Modèle et liste restent **séparés** : un modèle ne se remplit jamais (lecture seule) ;
-    // « Nouvelle liste » en crée une, à remplir. Plus de copie créée en cochant une case.
-    let editable = a.fill;
-    let explain = if my_list.is_some() { "web.explain_template_view" } else if tg.mine && source.is_some() { "web.explain_my_list" } else { explain };
+    // Modèle : c'est lui qui s'affiche ; la première modification crée une **nouvelle** copie
+    // personnelle, où va la suite (l'original ne change jamais), même si l'on a déjà des
+    // listes de ce modèle (elles restent listées au-dessus, à ouvrir).
+    let auto_copy = a.copy;
+    let editable = a.fill || auto_copy;
+    let explain = if my_list.is_some() && !auto_copy { "web.explain_template_view" } else if tg.mine && source.is_some() { "web.explain_my_list" } else { explain };
     // Nom affiché et propriétaire (sa liste, ou la personne qui a partagé la liste).
     let display = if tg.mine { copies.display_name(&tg.rel) } else if a.shared { st.shares.read().map(|s| shared_name(&s, &tg.rel)).unwrap_or_default() } else { stem_of(&tg.rel) };
     let owner = if tg.mine { who.clone() } else if a.shared { st.shares.read().map(|s| s.audience(&tg.rel).owner).unwrap_or_default() } else { String::new() };
@@ -1359,14 +1362,28 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
         (Some(src), true) => format!("<p class=\"muted from\">{}</p>", esc(&t("web.from_template").replace("{name}", &stem_of(src)))),
         _ => String::new(),
     };
+    // Modèle rempli pour la première fois : la checklist de travail créée est proposée au
+    // renommage (formulaire montré par la page à la création, voir app.js).
+    let rename_new = if auto_copy {
+        format!(
+            "<form id=\"rename-new\" class=\"rename-new card\" hidden><p><strong>{title}</strong></p><p class=\"muted\">{text}</p>\
+             <input name=\"name\" required maxlength=\"120\" aria-label=\"{title}\"> <button type=\"submit\">{save}</button> <button type=\"button\" class=\"quiet\" data-keep>{keep}</button></form>",
+            title = esc(&t("web.rename_new_title")),
+            text = esc(&t("web.rename_new_text")),
+            save = esc(&t("web.rename_save")),
+            keep = esc(&t("web.rename_new_keep")),
+        )
+    } else {
+        String::new()
+    };
     let dir = tg.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     let mut body = format!(
-        "{crumbs}<div class=\"listhead\" data-path=\"{p}\" data-version=\"{version}\" data-fill=\"{fill}\" data-copy=\"false\" data-copied=\"{copied}\" data-badge=\"{badge_mine}\" \
+        "{crumbs}<div class=\"listhead\" data-path=\"{p}\" data-version=\"{version}\" data-fill=\"{fill}\" data-copy=\"{auto_copy}\" data-copied=\"{copied}\" data-badge=\"{badge_mine}\" \
          data-msg-offline=\"{m_off}\" data-msg-session=\"{m_session}\" data-msg-refused=\"{m_refused}\" data-msg-error=\"{m_error}\" \
          data-msg-locked=\"{m_locked}\" data-msg-denied=\"{m_denied}\" data-msg-missing=\"{m_missing}\" data-msg-full=\"{m_full}\" data-msg-changed=\"{m_changed}\" \
          data-msg-saving=\"{m_saving}\" data-msg-saved=\"{m_saved}\" data-msg-unsaved=\"{m_unsaved}\" data-msg-retry=\"{m_retry}\" \
          data-msg-pending=\"{m_pending}\" data-msg-conflict=\"{m_conflict}\" data-msg-conflict-by=\"{m_conflict_by}\" data-msg-synced=\"{m_synced}\" \
-         data-state-names=\"{state_names}\" data-note-word=\"{note_word}\">{name_line}{badge}{from_line}{owner_line}<p class=\"muted explain\">{explain}</p>{shared_line}{prog}<p class=\"save-state\" id=\"save-state\" aria-live=\"polite\"></p><div class=\"actions\">{actions}</div></div>\
+         data-state-names=\"{state_names}\" data-note-word=\"{note_word}\">{name_line}{badge}{from_line}{owner_line}<p class=\"muted explain\">{explain}</p>{shared_line}{prog}<p class=\"save-state\" id=\"save-state\" aria-live=\"polite\"></p><div class=\"actions\">{actions}</div>{rename_new}</div>\
          <div id=\"status\" class=\"status\" role=\"status\" aria-live=\"polite\" hidden></div><div class=\"doc\">",
         m_off = esc(&t("web.msg_offline")),
         m_session = esc(&t("web.msg_session")),
@@ -1691,12 +1708,19 @@ async fn api_edit(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Json(
     }
     let Some(tg) = target(&st, &who, &req.path) else { return StatusCode::FORBIDDEN.into_response() };
     let a = access(&st, &who, &tg);
-    // Modèle qu'on peut seulement utiliser : il ne se remplit pas (modèle et liste séparés ;
-    // « Nouvelle liste » crée la liste à remplir, `/api/use`).
-    if !a.fill {
+    // Modèle qu'on peut utiliser sans pouvoir le changer : la modification va dans une
+    // **nouvelle** liste personnelle créée à l'instant (l'original reste intact ; jamais dans
+    // une de ses listes existantes, il peut en avoir une par client).
+    let (tg, moved) = if a.fill {
+        (tg, None)
+    } else if a.copy && tg.store.read(&tg.rel).is_some_and(|(d, _)| d.item(req.line).is_some()) {
+        let Some(path) = make_copy(&st, &who, &tg, true) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+        let url = format!("~/{path}");
+        let Some(copy) = target(&st, &who, &url) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+        (copy, Some(url))
+    } else {
         return StatusCode::FORBIDDEN.into_response();
-    }
-    let moved: Option<String> = None;
+    };
     let Some((doc, _)) = tg.store.read(&tg.rel) else { return save_error(StatusCode::NOT_FOUND, "missing") };
     let Some(item) = doc.item(req.line) else { return save_error(StatusCode::CONFLICT, "changed") };
     let state_of = |name: Option<&str>| match name {
@@ -1880,11 +1904,12 @@ fn make_copy(st: &AppState, who: &str, tg: &Target, new: bool) -> Option<String>
         return Some(existing);
     }
     let text = tg.store.read_text(&tg.rel)?;
-    let file = super::copies::new_copy_file();
+    let template = tg.rel.rsplit('/').next().unwrap_or("liste").trim_end_matches(".md").to_string();
+    let name = working_name(&template, &chrono::Local::now().format("%Y-%m-%d").to_string());
+    // Identifiant caché puis le nom, lisible sur le disque (`c-<id>-<nom>.md`).
+    let file = super::copies::new_copy_file(&name);
     match mine.create_list("", &file, &text) {
         Ok(path) => {
-            let template = tg.rel.rsplit('/').next().unwrap_or("liste").trim_end_matches(".md").to_string();
-            let name = working_name(&template, &chrono::Local::now().format("%Y-%m-%d").to_string());
             copies.add(&path, super::copies::CopyInfo { source: tg.rel.clone(), name, shared: None, finished: false });
             if let Err(e) = copies.save(&dir) {
                 log::warn!("Index des copies non enregistré : {e}");
@@ -2223,8 +2248,17 @@ async fn api_rename(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, For
         let dir = personal_dir(&st, &who);
         let mut copies = super::copies::Copies::load(&dir);
         copies.set_name(&tg.rel, &name);
+        // Le fichier prend aussi le nouveau nom (après son identifiant, qui ne change pas :
+        // les onglets déjà ouverts retrouvent la liste, voir `target`).
+        let renamed = super::copies::rename_to_name(&dir, &tg.rel, &name);
+        if let Some(new) = &renamed {
+            copies.rename_file(&tg.rel, new);
+        }
         if let Err(e) = copies.save(&dir) {
             log::warn!("Nom non enregistré : {e}");
+        }
+        if let Some(new) = renamed {
+            return Redirect::to(&format!("/l/{}", path_url(&format!("~/{new}")))).into_response();
         }
     } else if a.shared && a.edit_audience {
         let mut audience = st.shares.read().map(|s| s.audience(&tg.rel)).unwrap_or_default();
@@ -2459,11 +2493,10 @@ fn search_cards(st: &AppState, who: &str, query: &str) -> Vec<Card> {
         return Vec::new();
     }
     let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
-    let copies = copies_of(st, who);
     let mut cards = my_checklists(st, who);
     // Modèles trouvés : le modèle lui-même (ses listes sont dans « Mes listes »).
     for e in st.store.all_lists(&|p| visible(st, who, p)) {
-        if let Some(c) = template_first_card(st, who, &copies, &shares, &e.path, e.progress) {
+        if let Some(c) = tree_card(st, who, &shares, &e.path, e.progress) {
             cards.push(c);
         }
     }
@@ -2560,7 +2593,7 @@ async fn api_browse(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
         } else if tg.mine {
             let c = Card { url: format!("~/{}", e.path), name: mine_name(&copies, &e.path), sub: mine_sub(&st, &copies, &e.path), progress: e.progress, state: CardState::Progress, modified: 0 };
             entries.push(remote_entry(&st, &who, &c));
-        } else if let Some(c) = template_first_card(&st, &who, &copies, &shares, &e.path, e.progress) {
+        } else if let Some(c) = tree_card(&st, &who, &shares, &e.path, e.progress) {
             entries.push(remote_entry(&st, &who, &c));
         }
     }
