@@ -110,7 +110,29 @@ pub struct AppState {
 /// Durée de validité d'un ticket d'ouverture de la vue web (secondes).
 pub const TICKET_SECS: u64 = 60;
 
+/// Protocole parlé par ce serveur avec le programme Rusty Checklist (charte, section 14).
+/// Une fonction ajoutée = une capacité de plus ; une rupture = protocole + 1.
+pub const PROTOCOL: u32 = 1;
+/// Protocole minimal des programmes acceptés : tous ceux d'avant le standard (0) restent servis.
+pub const MIN_CLIENT_PROTOCOL: u32 = 0;
+/// Capacités (noms stables) : listes par modèle, terminées, vue web connectée, structure de sa
+/// liste, modèle prioritaire dans la navigation, génération réglable des mots de passe.
+pub const FEATURES: [&str; 6] = ["copies", "finish", "web_ticket", "own_structure", "template_first", "pwgen"];
+
+/// Ce que le serveur dit de lui-même (`GET /api/info`).
+pub fn api_info() -> rusty_core::compat::ApiInfo {
+    rusty_core::compat::ApiInfo {
+        app: crate::app::APP_ID.to_string(),
+        version: crate::app::VERSION.to_string(),
+        protocol: PROTOCOL,
+        min_client_protocol: MIN_CLIENT_PROTOCOL,
+        features: FEATURES.iter().map(|f| f.to_string()).collect(),
+    }
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
+    let info = Arc::new(api_info());
+    let (info_route, info_fallback, info_guard) = (info.clone(), info.clone(), info);
     Router::new()
         .route("/", get(home))
         .route("/login", get(login_page).post(login))
@@ -161,7 +183,11 @@ pub fn router(state: Arc<AppState>) -> Router {
 {}", rusty_server::notify::BELL_CSS, rusty_server::profile::AVATAR_CSS)) }))
         .route("/static/logo.svg", get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], LOGO_SVG) }))
         .route("/static/favicon.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], FAVICON_PNG) }))
+        // Compatibilité (charte 14) : identité du serveur, fonction inconnue, programme trop ancien.
+        .route("/api/info", get(move || async move { rusty_server::compat::info_response(&info_route) }))
+        .fallback(move |uri: axum::http::Uri| async move { rusty_server::compat::unknown_api(&info_fallback, uri.path()) })
         .with_state(state)
+        .layer(axum::middleware::from_fn(move |req, next| rusty_server::compat::guard(info_guard.clone(), req, next)))
         .layer(axum::middleware::map_response(rusty_server::web::security_headers))
         .layer(axum::middleware::from_fn(remember_target))
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
@@ -2399,8 +2425,9 @@ fn search_cards(st: &AppState, who: &str, query: &str) -> Vec<Card> {
     let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
     let copies = copies_of(st, who);
     let mut cards = my_checklists(st, who);
+    // Modèles trouvés : le modèle lui-même (ses listes sont dans « Mes listes »).
     for e in st.store.all_lists(&|p| visible(st, who, p)) {
-        if let Some(c) = shared_tree_card(st, who, &copies, &shares, &e.path, e.progress) {
+        if let Some(c) = template_first_card(st, who, &copies, &shares, &e.path, e.progress) {
             cards.push(c);
         }
     }

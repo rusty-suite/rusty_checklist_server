@@ -1404,3 +1404,26 @@ async fn account_space_two_factor_avatar_and_notifications() {
     assert_eq!(h.get(header::LOCATION).unwrap(), "/account?ok=1");
     assert!(!f.state.profiles.read().unwrap().get("alice").wants("admin"));
 }
+
+/// Standard de compatibilité (charte 14) : le serveur se présente sans connexion, répond par
+/// l'erreur standard à une fonction qu'il ne connaît pas, et sert un programme qui annonce
+/// son protocole.
+#[tokio::test]
+async fn server_tells_its_version_and_unknown_functions() {
+    let f = fixture("compat");
+    let (status, _, body) = call(&f.app, Request::get("/api/info").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let info: rusty_core::compat::ApiInfo = serde_json::from_str(&body).unwrap();
+    assert_eq!(info.app, crate::app::APP_ID);
+    assert_eq!(info.protocol, super::web::PROTOCOL);
+    assert!(info.features.iter().any(|x| x == "copies"));
+
+    let (status, _, body) = call(&f.app, Request::get("/api/fonction-future").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let err: rusty_core::compat::ApiError = serde_json::from_str(&body).unwrap();
+    assert_eq!(err.error, rusty_core::compat::UNKNOWN_API);
+
+    // Un programme qui annonce son protocole est servi normalement (protocole minimal 0).
+    let req = Request::get("/api/info").header(rusty_core::compat::PROTOCOL_HEADER, "1").body(Body::empty()).unwrap();
+    assert_eq!(call(&f.app, req).await.0, StatusCode::OK);
+}
