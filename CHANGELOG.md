@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.14.0] - 2026-12-10
+
 ### Ajouté
 - **Imprimantes partagées** : dans la page Serveur, choisir les imprimantes de ce poste que les comptes connectés peuvent utiliser depuis le programme Rusty Checklist (v0.26) ; papier et orientation du document gardés ; chaque impression est notée dans le journal d'activité.
 - **Standard de compatibilité Rusty Suite** : `GET /api/info` (version, protocole, capacités) ; une fonction inconnue répond par une erreur standard, pour que le programme dise s'il faut mettre à jour le serveur ou le programme.
