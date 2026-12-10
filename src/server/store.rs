@@ -70,6 +70,29 @@ pub struct Store {
     mounts: Vec<(Vec<String>, PathBuf)>,
     /// Verrou par liste et version (incrémentée à chaque modification).
     versions: Mutex<HashMap<String, u64>>,
+    /// Dossiers réels cachés (chemins canoniques) : jamais listés ni ouverts, même par leur
+    /// adresse (dossiers choisis, espaces des comptes et données du serveur s'ils se trouvent
+    /// dans un dossier partagé).
+    hidden: Vec<PathBuf>,
+}
+
+/// Chemin canonique de `p`, ou de son plus proche parent existant suivi du reste (un chemin
+/// à créer dans un dossier caché reste caché).
+fn canonical(p: &std::path::Path) -> PathBuf {
+    let mut tail = Vec::new();
+    let mut cur = p.to_path_buf();
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&cur) {
+            return tail.iter().rev().fold(c, |acc: PathBuf, part| acc.join(part));
+        }
+        match (cur.file_name().map(|n| n.to_os_string()), cur.parent()) {
+            (Some(name), Some(parent)) => {
+                tail.push(name);
+                cur = parent.to_path_buf();
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
 }
 
 /// Valeurs que la personne voyait avant sa modification. Si la ligne a été changée entre-
@@ -111,7 +134,21 @@ impl Store {
         }
         // Le montage le plus précis est trouvé d'abord.
         list.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-        Self { mounts: list, versions: Mutex::new(HashMap::new()) }
+        Self { mounts: list, versions: Mutex::new(HashMap::new()), hidden: Vec::new() }
+    }
+
+    /// Cache ces dossiers réels (et tout ce qu'ils contiennent).
+    pub fn with_hidden(mut self, dirs: &[PathBuf]) -> Self {
+        self.hidden = dirs.iter().filter(|d| !d.as_os_str().is_empty()).map(|d| canonical(d)).collect();
+        self
+    }
+
+    /// Le chemin réel est-il dans un dossier caché ?
+    fn is_hidden(&self, p: &std::path::Path) -> bool {
+        !self.hidden.is_empty() && {
+            let c = canonical(p);
+            self.hidden.iter().any(|h| c.starts_with(h))
+        }
     }
 
     /// Dossier réel du montage à la racine (utilisé par les tests pour nettoyer).
@@ -132,6 +169,9 @@ impl Store {
             if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
                 return None;
             }
+        }
+        if self.is_hidden(&p) {
+            return None;
         }
         Some(p)
     }
@@ -172,6 +212,9 @@ impl Store {
                 continue;
             }
             let modified = e.metadata().and_then(|m| m.modified()).ok();
+            if kind.is_dir() && self.is_hidden(&e.path()) {
+                continue;
+            }
             if kind.is_dir() {
                 out.push(Entry { name, path, is_dir: true, progress: None, modified });
             } else if name.to_ascii_lowercase().ends_with(".md") {
@@ -589,5 +632,27 @@ mod tests {
         assert!(s.read("Clients/Nouveau/Visite.md").is_none());
         assert!(s.delete_list("Clients/Nouveau").is_err(), "pas un dossier");
         let _ = std::fs::remove_dir_all(s.root());
+    }
+
+    #[test]
+    fn hidden_folders_are_never_listed_nor_opened() {
+        let base = std::env::temp_dir().join(format!("rcl_hidden_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Clients")).unwrap();
+        std::fs::create_dir_all(base.join("comptes/u_alice")).unwrap();
+        std::fs::write(base.join("comptes/u_alice/c-1.md"), "# Ma liste
+- [ ] x
+").unwrap();
+        std::fs::write(base.join("Clients/visite.md"), "# Visite
+- [ ] x
+").unwrap();
+        let s = Store::new(base.clone()).with_hidden(&[base.join("comptes")]);
+        let names: Vec<String> = s.list_dir("").unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["Clients"]);
+        assert!(s.resolve("comptes/u_alice/c-1.md").is_none() && s.read("comptes/u_alice/c-1.md").is_none(), "pas même par l'adresse");
+        assert!(s.resolve("comptes/nouveau.md").is_none(), "rien à créer dedans");
+        assert!(s.all_lists(&|_| true).iter().all(|e| !e.path.starts_with("comptes")));
+        assert!(s.read("Clients/visite.md").is_some());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
