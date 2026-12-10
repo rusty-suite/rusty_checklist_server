@@ -811,7 +811,7 @@ dependencies = [
 [[package]]
 name = "checklist_core"
 version = "0.25.1"
-source = "git+https://github.com/rusty-suite/rusty_checklist?rev=8fc657d05430e06393c1248560717c47b50cc467#8fc657d05430e06393c1248560717c47b50cc467"
+source = "git+https://github.com/rusty-suite/rusty_checklist?rev=09a3ce10b765f52b8b4864d0a90aa3bf2c9c8586#09a3ce10b765f52b8b4864d0a90aa3bf2c9c8586"
 dependencies = [
  "percent-encoding",
  "rustls",

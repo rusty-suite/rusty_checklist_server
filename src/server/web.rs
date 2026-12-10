@@ -1552,8 +1552,12 @@ async fn export_list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Ur
     let t = &st.t;
     if q.format == "md" {
         let text = crate::markdown::write(&doc);
-        let file = format!("{}.md", name.replace(['"', '\\', '/', '\r', '\n'], "_"));
-        return ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\""))], text).into_response();
+        // Nom : le premier titre de la liste, valable sous Windows (comme le programme). En-tête
+        // RFC 6266 : un nom ASCII de repli, puis le vrai nom (accents) encodé en UTF-8.
+        let file = format!("{}.md", doc.export_name(&name));
+        let ascii: String = file.chars().map(|c| if c.is_ascii() && c != '"' && c != '\\' { c } else { '_' }).collect();
+        let disposition = format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{}", checklist_core::connection::enc(&file));
+        return ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, disposition)], text).into_response();
     }
     let state = |s: State| t(s.key());
     let generated = t("export.generated").replace("{app}", "Rusty Checklist").replace("{date}", &format_date(now_secs()));
@@ -1583,7 +1587,7 @@ async fn template_editor(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap
 
 /// Boutons d'insertion de l'éditeur : (clé de langue, texte inséré, en début de ligne, recul du
 /// curseur depuis la fin) — comme le mode Texte du programme.
-const EDITOR_SNIPPETS: [(&str, &str, bool, usize); 7] = [
+const EDITOR_SNIPPETS: [(&str, &str, bool, usize); 8] = [
     ("editor.type_title", "# ", true, 0),
     ("editor.type_section", "## ", true, 0),
     ("editor.type_task", "- [ ] ", true, 0),
@@ -1591,6 +1595,7 @@ const EDITOR_SNIPPETS: [(&str, &str, bool, usize); 7] = [
     ("editor.type_field", "-  {}", true, 3),
     ("editor.snippet_note", " {}", false, 1),
     ("editor.snippet_noprint", " <!-- noprint -->", false, 0),
+    ("editor.snippet_count", " <!-- count -->", false, 0),
 ];
 
 fn editor_tools(st: &AppState) -> String {
@@ -1619,7 +1624,7 @@ fn editor_html(st: &AppState, who: &str, rel: &str, text: &str, csrf: &str, mess
         base = esc(&super::store::content_hash(text)),
         text = esc(text),
         syntax_title = esc(&t("web.syntax")),
-        syntax = esc("# Titre\n## Section\n- [ ] Tâche   ([En cours] [Validé] [Annulé])\n- ( ) Choix OK / Pas OK   ((OK) (Pas OK))\n- Champ {}\n- Date {} <!-- date -->\n- Mot de passe {} <!-- password -->   (words=3 sep=space chars=20 symbols upper nodigits locked)\n- [ ] Tâche {note}\n- [ ] Ligne non imprimée <!-- noprint -->\n<!-- keep-sections -->   (en tête : sections entières sur une page)\n---   (séparateur)"),
+        syntax = esc("# Titre\n## Section\n- [ ] Tâche   ([En cours] [Validé] [Annulé])\n- ( ) Choix OK / Pas OK   ((OK) (Pas OK))\n- Champ {}\n- Date {} <!-- date -->\n- Mot de passe {} <!-- password -->   (words=3 sep=space chars=20 symbols upper nodigits locked)\n- [ ] Tâche {note}\n- [ ] Ligne non imprimée <!-- noprint -->\n- ( ) Choix compté dans l'avancement <!-- count -->   (<!-- nocount --> : ne pas compter)\n<!-- keep-sections -->   (en tête : sections entières sur une page)\n---   (séparateur)"),
         save = esc(&t("web.save_template")),
         url = path_url(rel),
         cancel = esc(&t("web.cancel")),
