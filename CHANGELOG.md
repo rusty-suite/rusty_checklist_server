@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.16.0] - 2026-12-10
+
 ### Ajouté
 - **Dossiers cachés** : des dossiers de l'arborescence peuvent être cachés, ils ne sont alors jamais montrés ni ouverts (web et programme). Le dossier des espaces des comptes et les données du serveur sont toujours cachés, même s'ils se trouvent dans un dossier partagé.
 - **Maintenance** :
