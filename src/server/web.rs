@@ -110,23 +110,15 @@ pub struct AppState {
 /// Durée de validité d'un ticket d'ouverture de la vue web (secondes).
 pub const TICKET_SECS: u64 = 60;
 
-/// Protocole parlé par ce serveur avec le programme Rusty Checklist (charte, section 14).
-/// Une fonction ajoutée = une capacité de plus ; une rupture = protocole + 1.
-pub const PROTOCOL: u32 = 1;
-/// Protocole minimal des programmes acceptés : tous ceux d'avant le standard (0) restent servis.
-pub const MIN_CLIENT_PROTOCOL: u32 = 0;
-/// Capacités (noms stables) : listes par modèle, terminées, vue web connectée, structure de sa
-/// liste, modèle prioritaire dans la navigation, génération réglable des mots de passe.
-pub const FEATURES: [&str; 6] = ["copies", "finish", "web_ticket", "own_structure", "template_first", "pwgen"];
-
-/// Ce que le serveur dit de lui-même (`GET /api/info`).
+/// Ce que le serveur dit de lui-même (`GET /api/info`, charte 14). Protocole et capacités
+/// sont dans `checklist_core::protocol::compat`, partagés avec le programme.
 pub fn api_info() -> rusty_core::compat::ApiInfo {
     rusty_core::compat::ApiInfo {
         app: crate::app::APP_ID.to_string(),
         version: crate::app::VERSION.to_string(),
-        protocol: PROTOCOL,
-        min_client_protocol: MIN_CLIENT_PROTOCOL,
-        features: FEATURES.iter().map(|f| f.to_string()).collect(),
+        protocol: checklist_core::protocol::compat::PROTOCOL,
+        min_client_protocol: checklist_core::protocol::compat::MIN_CLIENT_PROTOCOL,
+        features: checklist_core::protocol::compat::FEATURES.iter().map(|f| f.to_string()).collect(),
     }
 }
 

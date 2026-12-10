@@ -789,6 +789,8 @@ fn heavy_client_talks_to_a_real_server() {
         assert!(matches!(remote::connect(&base, &wrong, "tech", "mot-de-passe-long"), Err(RemoteError::Certificate { .. })));
         assert!(matches!(remote::connect(&base, &fp, "tech", "faux"), Err(RemoteError::Login)));
         let c = remote::connect(&base, &fp, "tech", "mot-de-passe-long").unwrap();
+        // Standard de compatibilité : le programme connaît la version du serveur.
+        assert_eq!(c.server.as_ref().map(|i| i.protocol), Some(checklist_core::protocol::compat::PROTOCOL));
         assert_eq!(c.user, "tech");
         let b = c.browse("Equipe").unwrap();
         assert!(b.entries.iter().any(|e| e.path == "Equipe/tour.md" && e.state == "start"), "{b:?}");
@@ -1415,7 +1417,7 @@ async fn server_tells_its_version_and_unknown_functions() {
     assert_eq!(status, StatusCode::OK);
     let info: rusty_core::compat::ApiInfo = serde_json::from_str(&body).unwrap();
     assert_eq!(info.app, crate::app::APP_ID);
-    assert_eq!(info.protocol, super::web::PROTOCOL);
+    assert_eq!(info.protocol, checklist_core::protocol::compat::PROTOCOL);
     assert!(info.features.iter().any(|x| x == "copies"));
 
     let (status, _, body) = call(&f.app, Request::get("/api/fonction-future").body(Body::empty()).unwrap()).await;
