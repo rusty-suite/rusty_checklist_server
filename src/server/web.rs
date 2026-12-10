@@ -1254,15 +1254,12 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
         "web.explain_mine"
     } else if a.shared {
         if a.fill { "web.explain_shared" } else { "web.explain_shared_ro" }
-    } else if a.copy {
-        "web.explain_template_auto"
     } else {
         "web.explain_template"
     };
-    // Modèle : la première modification crée la copie personnelle (l'original ne change pas) ;
-    // si l'on a déjà sa liste, le modèle se regarde sans se remplir.
-    let auto_copy = a.copy && my_list.is_none() && template_lists.is_empty();
-    let editable = a.fill || auto_copy;
+    // Modèle et liste restent **séparés** : un modèle ne se remplit jamais (lecture seule) ;
+    // « Nouvelle liste » en crée une, à remplir. Plus de copie créée en cochant une case.
+    let editable = a.fill;
     let explain = if my_list.is_some() { "web.explain_template_view" } else if tg.mine && source.is_some() { "web.explain_my_list" } else { explain };
     // Nom affiché et propriétaire (sa liste, ou la personne qui a partagé la liste).
     let display = if tg.mine { copies.display_name(&tg.rel) } else if a.shared { st.shares.read().map(|s| shared_name(&s, &tg.rel)).unwrap_or_default() } else { stem_of(&tg.rel) };
@@ -1362,28 +1359,14 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
         (Some(src), true) => format!("<p class=\"muted from\">{}</p>", esc(&t("web.from_template").replace("{name}", &stem_of(src)))),
         _ => String::new(),
     };
-    // Modèle rempli pour la première fois : la checklist de travail créée est proposée au
-    // renommage (formulaire montré par la page à la création, voir app.js).
-    let rename_new = if auto_copy {
-        format!(
-            "<form id=\"rename-new\" class=\"rename-new card\" hidden><p><strong>{title}</strong></p><p class=\"muted\">{text}</p>\
-             <input name=\"name\" required maxlength=\"120\" aria-label=\"{title}\"> <button type=\"submit\">{save}</button> <button type=\"button\" class=\"quiet\" data-keep>{keep}</button></form>",
-            title = esc(&t("web.rename_new_title")),
-            text = esc(&t("web.rename_new_text")),
-            save = esc(&t("web.rename_save")),
-            keep = esc(&t("web.rename_new_keep")),
-        )
-    } else {
-        String::new()
-    };
     let dir = tg.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     let mut body = format!(
-        "{crumbs}<div class=\"listhead\" data-path=\"{p}\" data-version=\"{version}\" data-fill=\"{fill}\" data-copy=\"{auto_copy}\" data-copied=\"{copied}\" data-badge=\"{badge_mine}\" \
+        "{crumbs}<div class=\"listhead\" data-path=\"{p}\" data-version=\"{version}\" data-fill=\"{fill}\" data-copy=\"false\" data-copied=\"{copied}\" data-badge=\"{badge_mine}\" \
          data-msg-offline=\"{m_off}\" data-msg-session=\"{m_session}\" data-msg-refused=\"{m_refused}\" data-msg-error=\"{m_error}\" \
          data-msg-locked=\"{m_locked}\" data-msg-denied=\"{m_denied}\" data-msg-missing=\"{m_missing}\" data-msg-full=\"{m_full}\" data-msg-changed=\"{m_changed}\" \
          data-msg-saving=\"{m_saving}\" data-msg-saved=\"{m_saved}\" data-msg-unsaved=\"{m_unsaved}\" data-msg-retry=\"{m_retry}\" \
          data-msg-pending=\"{m_pending}\" data-msg-conflict=\"{m_conflict}\" data-msg-conflict-by=\"{m_conflict_by}\" data-msg-synced=\"{m_synced}\" \
-         data-state-names=\"{state_names}\" data-note-word=\"{note_word}\">{name_line}{badge}{from_line}{owner_line}<p class=\"muted explain\">{explain}</p>{shared_line}{prog}<p class=\"save-state\" id=\"save-state\" aria-live=\"polite\"></p><div class=\"actions\">{actions}</div>{rename_new}</div>\
+         data-state-names=\"{state_names}\" data-note-word=\"{note_word}\">{name_line}{badge}{from_line}{owner_line}<p class=\"muted explain\">{explain}</p>{shared_line}{prog}<p class=\"save-state\" id=\"save-state\" aria-live=\"polite\"></p><div class=\"actions\">{actions}</div></div>\
          <div id=\"status\" class=\"status\" role=\"status\" aria-live=\"polite\" hidden></div><div class=\"doc\">",
         m_off = esc(&t("web.msg_offline")),
         m_session = esc(&t("web.msg_session")),
@@ -1708,19 +1691,12 @@ async fn api_edit(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Json(
     }
     let Some(tg) = target(&st, &who, &req.path) else { return StatusCode::FORBIDDEN.into_response() };
     let a = access(&st, &who, &tg);
-    // Modèle qu'on peut utiliser sans pouvoir le changer : la modification va dans une
-    // **nouvelle** liste personnelle créée à l'instant (l'original reste intact ; jamais dans
-    // une de ses listes existantes, il peut en avoir une par client).
-    let (tg, moved) = if a.fill {
-        (tg, None)
-    } else if a.copy && tg.store.read(&tg.rel).is_some_and(|(d, _)| d.item(req.line).is_some()) {
-        let Some(path) = make_copy(&st, &who, &tg, true) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
-        let url = format!("~/{path}");
-        let Some(copy) = target(&st, &who, &url) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
-        (copy, Some(url))
-    } else {
+    // Modèle qu'on peut seulement utiliser : il ne se remplit pas (modèle et liste séparés ;
+    // « Nouvelle liste » crée la liste à remplir, `/api/use`).
+    if !a.fill {
         return StatusCode::FORBIDDEN.into_response();
-    };
+    }
+    let moved: Option<String> = None;
     let Some((doc, _)) = tg.store.read(&tg.rel) else { return save_error(StatusCode::NOT_FOUND, "missing") };
     let Some(item) = doc.item(req.line) else { return save_error(StatusCode::CONFLICT, "changed") };
     let state_of = |name: Option<&str>| match name {
