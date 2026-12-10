@@ -776,7 +776,7 @@ fn heavy_client_talks_to_a_real_server() {
     acc.accounts[0].rights.insert("Equipe".into(), Perms::up_to(Right::Collaborate));
     acc.set_password("chef", "mot-de-passe-long").unwrap();
     acc.accounts[1].admin = true;
-    let mut settings = super::ServerSettings { mounts: vec![Mount { at: String::new(), path: dir.join("listes") }], port: 18447, loopback_only: true, announce: false, ..Default::default() };
+    let mut settings = super::ServerSettings { mounts: vec![Mount { at: String::new(), path: dir.join("listes") }], port: 18447, loopback_only: true, announce: false, printers: vec!["Imprimante de test".into()], ..Default::default() };
     settings.machine_name = "rcl-client-test".into();
     let server = super::Server::start(&settings, &dir, Arc::new(RwLock::new(acc)), Arc::new(|k: &str| k.to_string())).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(600));
@@ -793,6 +793,11 @@ fn heavy_client_talks_to_a_real_server() {
         // Standard de compatibilité : le programme connaît la version du serveur.
         assert_eq!(c.server.as_ref().map(|i| i.protocol), Some(checklist_core::protocol::compat::PROTOCOL));
         assert_eq!(c.user, "tech");
+        // Imprimantes partagées : liste, imprimante non partagée refusée, refus de l'imprimante
+        // (absente du poste) rapporté avec son message.
+        assert_eq!(c.printers().unwrap().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Imprimante de test"]);
+        assert_eq!(c.print("Inconnue", "Audit", 1, b"%PDF-1.4"), Err(RemoteError::NotFound));
+        assert!(matches!(c.print("Imprimante de test", "Audit", 1, b"%PDF-1.4"), Err(RemoteError::Network(m)) if !m.is_empty()));
         let b = c.browse("Equipe").unwrap();
         assert!(b.entries.iter().any(|e| e.path == "Equipe/tour.md" && e.state == "start"), "{b:?}");
         // Modèle : la première instruction crée sa liste.
