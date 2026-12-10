@@ -69,6 +69,10 @@ pub struct ServerSettings {
     /// Imprimantes de ce poste proposées aux programmes connectés (noms du système).
     #[serde(default)]
     pub printers: Vec<String>,
+    /// Dossier des espaces personnels des comptes (un sous-dossier `u_<compte>` chacun) ;
+    /// vide : dans le dossier de données (voir [`personal_root`]).
+    #[serde(default, skip_serializing_if = "path_is_empty")]
+    pub personal_dir: PathBuf,
     /// N'écouter que sur ce poste (127.0.0.1) : tests, sans fenêtre du pare-feu.
     #[serde(skip)]
     pub loopback_only: bool,
@@ -108,7 +112,63 @@ impl ServerSettings {
 
 impl Default for ServerSettings {
     fn default() -> Self {
-        Self { root: PathBuf::new(), mounts: Vec::new(), port: default_port(), machine_name: default_machine(), extra_names: Vec::new(), announce: true, auto_start: false, activity: Default::default(), printers: Vec::new(), loopback_only: false }
+        Self { root: PathBuf::new(), mounts: Vec::new(), port: default_port(), machine_name: default_machine(), extra_names: Vec::new(), announce: true, auto_start: false, activity: Default::default(), printers: Vec::new(), personal_dir: PathBuf::new(), loopback_only: false }
+    }
+}
+
+/// Dossier des espaces personnels par défaut : `<données>/server/personal`.
+pub fn default_personal_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("server").join("personal")
+}
+
+/// Dossier des espaces personnels en usage : celui choisi, sinon celui par défaut.
+pub fn personal_root(settings: &ServerSettings, data_dir: &Path) -> PathBuf {
+    if path_is_empty(&settings.personal_dir) {
+        default_personal_root(data_dir)
+    } else {
+        settings.personal_dir.clone()
+    }
+}
+
+/// Déplace les espaces personnels de `from` vers `to` (dossier absent ou vide, jamais
+/// fusionné : deux espaces du même compte ne doivent pas se mélanger). Chaque élément est
+/// renommé, ou copié puis effacé s'il change de disque. Renvoie le nombre d'éléments déplacés.
+pub fn move_personal(from: &Path, to: &Path) -> Result<usize, String> {
+    if from == to || !from.is_dir() {
+        return Ok(0);
+    }
+    if to.starts_with(from) {
+        return Err("inside".into());
+    }
+    if std::fs::read_dir(to).map(|mut r| r.next().is_some()).unwrap_or(false) {
+        return Err("not_empty".into());
+    }
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    let mut moved = 0;
+    for entry in std::fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
+        let dest = to.join(entry.file_name());
+        if std::fs::rename(entry.path(), &dest).is_err() {
+            copy_tree(&entry.path(), &dest).map_err(|e| e.to_string())?;
+            // Effacé seulement une fois la copie entière réussie.
+            let src = entry.path();
+            let removed = if src.is_dir() { std::fs::remove_dir_all(&src) } else { std::fs::remove_file(&src) };
+            removed.map_err(|e| e.to_string())?;
+        }
+        moved += 1;
+    }
+    log::info!("Espaces personnels déplacés ({moved} éléments)");
+    Ok(moved)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)?.flatten() {
+            copy_tree(&e.path(), &to.join(e.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
     }
 }
 
@@ -150,7 +210,7 @@ impl Server {
             shares: RwLock::new(load_shares(data_dir, &mounts)),
             history: history::History::new(data_dir),
             data_dir: data_dir.to_path_buf(),
-            personal_root: data_dir.join("server").join("personal"),
+            personal_root: personal_root(&settings, data_dir),
             personal: Default::default(),
             copies_lock: Default::default(),
             sessions: Default::default(),

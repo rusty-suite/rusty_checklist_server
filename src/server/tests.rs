@@ -91,6 +91,37 @@ fn my_copy(f: &Fixture, user: &str, source: &str) -> String {
     super::copies::Copies::load(&dir).of_source(&dir, source).expect("copie")
 }
 
+/// Adresse `%XX` décodée (redirections du serveur).
+fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// « Nouvelle liste » depuis un modèle, puis sa première case « en cours » : chemin `~/…`.
+/// (Un modèle ne se remplit jamais : la liste se crée à part.)
+async fn start_list(f: &Fixture, cookie: &str, csrf: &str, template: &str) -> String {
+    let (status, headers, _) = call(&f.app, form("/api/use", cookie, &format!("csrf={csrf}&path={}&new=1", template.replace('/', "%2F")))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = headers.get(header::LOCATION).unwrap().to_str().unwrap().trim_start_matches("/l/").to_string();
+    let url = url_decode(&location);
+    let body = format!(r#"{{"path":"{url}","line":1,"state":"progress","expect_state":"todo"}}"#);
+    let (status, _, json) = call(&f.app, edit(cookie, Some(csrf), &body)).await;
+    assert_eq!(status, StatusCode::OK, "{json} ({location})");
+    url
+}
+
 fn get(path: &str, cookie: &str) -> Request<Body> {
     Request::get(path).header(header::COOKIE, cookie).body(Body::empty()).unwrap()
 }
@@ -265,7 +296,7 @@ fn live_https_server() {
     let dir = std::env::temp_dir().join(format!("rcl_live_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("listes")).unwrap();
-    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18445, machine_name: "rcl-test".into(), extra_names: vec![], announce: false, auto_start: false, activity: Default::default(), printers: vec![], loopback_only: true };
+    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18445, machine_name: "rcl-test".into(), extra_names: vec![], announce: false, auto_start: false, activity: Default::default(), printers: vec![], personal_dir: Default::default(), loopback_only: true };
     let server = super::Server::start(&settings, &dir, Arc::new(RwLock::new(Accounts::default())), Arc::new(|k: &str| k.to_string())).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(800));
     let out = std::process::Command::new("curl").args(["-sk", "-D", "-", "https://127.0.0.1:18445/login"]).output().unwrap();
@@ -291,7 +322,7 @@ fn live_discovery() {
     let dir = std::env::temp_dir().join(format!("rcl_disc_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("listes")).unwrap();
-    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18446, machine_name: "rcl-disc-test".into(), extra_names: vec![], announce: true, auto_start: false, activity: Default::default(), printers: vec![], loopback_only: false };
+    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18446, machine_name: "rcl-disc-test".into(), extra_names: vec![], announce: true, auto_start: false, activity: Default::default(), printers: vec![], personal_dir: Default::default(), loopback_only: false };
     let server = super::Server::start(&settings, &dir, Arc::new(RwLock::new(Accounts::default())), Arc::new(|k: &str| k.to_string())).unwrap();
     let found = rusty_server::mdns::browse(super::SERVICE_TYPE, std::time::Duration::from_secs(4)).unwrap();
     let fp = server.info.fingerprint.clone();
@@ -311,7 +342,7 @@ async fn templates_are_copied_never_changed() {
     let body = r#"{"path":"Clients/visite.md","line":1,"state":"done"}"#;
     assert_eq!(call(&f.app, edit(&lc, Some(&lcsrf), body)).await.0, StatusCode::FORBIDDEN);
     let (_, _, page) = call(&f.app, get("/l/Clients/visite.md", &cookie)).await;
-    assert!(page.contains("web.badge_template") && page.contains("web.explain_template_auto"), "{page}");
+    assert!(page.contains("web.badge_template") && page.contains("web.explain_template"), "{page}");
     // Utiliser : copie personnelle, puis remplie ; l'original ne change pas.
     let (status, headers, _) = call(&f.app, form("/api/use", &cookie, &format!("csrf={csrf}&path=Clients%2Fvisite.md"))).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
@@ -362,10 +393,8 @@ async fn inviting_turns_my_list_into_a_shared_one_and_never_changes_the_template
     let f = fixture("invite");
     let original = std::fs::read_to_string(f.root.join("Clients/visite.md")).unwrap();
     let (chef, ccsrf) = login(&f.app, "chef").await;
-    // Chef commence sa liste en cochant une case : copie créée, modèle intact.
-    let fill = r#"{"path":"Clients/visite.md","line":1,"state":"progress","expect_state":"todo"}"#;
-    let (_, _, json) = call(&f.app, edit(&chef, Some(&ccsrf), fill)).await;
-    assert!(json.contains("\"moved\""), "{json}");
+    // Chef commence sa liste (« Nouvelle liste ») : modèle intact.
+    start_list(&f, &chef, &ccsrf, "Clients/visite.md").await;
     let copy = my_copy(&f, "chef", "Clients/visite.md");
     // « Inviter… » sur sa liste, avec Alice : elle devient une liste partagée.
     let (_, _, page) = call(&f.app, get(&format!("/l/~/{copy}"), &chef)).await;
@@ -421,43 +450,35 @@ async fn mounted_folders_and_cards() {
     assert!(tech.contains("ico list") && tech.contains("reseau"), "{tech}");
     let (status, _, page) = call(&f.app, get("/l/Technique/Audits/reseau.md", &alice)).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(page.contains("web.explain_template_auto"), "commencer permis dans Technique");
+    assert!(page.contains("web.new_list"), "nouvelle liste permise dans Technique");
     // Rien à créer dans un dossier virtuel, même pour un administrateur de dossier.
     let (chef, ccsrf) = login(&f.app, "chef").await;
     assert_eq!(call(&f.app, form("/api/mkdir", &chef, &format!("csrf={ccsrf}&parent=Technique&name=x"))).await.0, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
-async fn filling_a_template_creates_the_copy_automatically() {
+async fn a_template_is_never_filled_and_never_becomes_a_list() {
     let f = fixture("autocopy");
     let (cookie, csrf) = login(&f.app, "alice").await;
+    // Modèle : lecture seule, « Nouvelle liste » pour en créer une.
     let (_, _, page) = call(&f.app, get("/l/Clients/visite.md", &cookie)).await;
-    assert!(page.contains("data-fill=\"true\" data-copy=\"true\""), "{page}");
-    // Le modèle prévoit la proposition de nommer la future checklist de travail.
-    assert!(page.contains("id=\"rename-new\""), "{page}");
-    // Première modification d'un modèle : copie créée, modification enregistrée dedans.
+    assert!(page.contains("data-fill=\"false\" data-copy=\"false\"") && page.contains("web.new_list"), "{page}");
+    assert!(!page.contains("id=\"rename-new\""), "{page}");
+    // Cocher une case du modèle est refusé : aucune liste créée, l'original intact.
     let body = r#"{"path":"Clients/visite.md","line":1,"state":"done"}"#;
-    let (status, _, json) = call(&f.app, edit(&cookie, Some(&csrf), body)).await;
-    assert_eq!(status, StatusCode::OK, "{json}");
-    let copy = my_copy(&f, "alice", "Clients/visite.md");
-    assert!(json.contains(&format!("\"moved\":\"~/{copy}\"")), "{json}");
-    // Nom proposé : le modèle et la date, distinct du modèle.
-    assert!(json.contains(&format!("\"moved_name\":\"{}\"", working("visite"))), "{json}");
+    assert_eq!(call(&f.app, edit(&cookie, Some(&csrf), body)).await.0, StatusCode::FORBIDDEN);
+    let count = |d: &std::path::Path| std::fs::read_dir(d).map(|r| r.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".md")).count()).unwrap_or(0);
+    assert_eq!(count(&f.data.join("personal/u_alice")), 0);
     assert!(std::fs::read_to_string(f.root.join("Clients/visite.md")).unwrap().contains("- [ ] Accueil"), "original intact");
-    assert!(std::fs::read_to_string(f.data.join("personal/u_alice").join(&copy)).unwrap().contains("- [Validé] Accueil"));
-    // La suite va dans la copie (sauvegarde automatique), sans nouvelle copie.
-    let next = format!(r#"{{"path":"~/{copy}","line":1,"note":"fait"}}"#);
-    let (_, _, json) = call(&f.app, edit(&cookie, Some(&csrf), &next)).await;
-    assert!(!json.contains("moved"), "{json}");
-    // La checklist de travail affiche son modèle d'origine et ne repropose pas de nom.
-    let (_, _, mine) = call(&f.app, get(&format!("/l/~/{copy}"), &cookie)).await;
-    assert!(mine.contains("class=\"muted from\"") && !mine.contains("id=\"rename-new\""), "{mine}");
-    // Une seule copie dans l'espace personnel (plus l'index).
-    let count = |d: &std::path::Path| std::fs::read_dir(d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".md")).count();
-    assert_eq!(count(&f.data.join("personal/u_alice")), 1);
-    // Une ligne qui n'est pas une case ne crée pas de copie.
-    let title = r#"{"path":"Clients/visite.md","line":0,"state":"done"}"#;
-    assert_eq!(call(&f.app, edit(&cookie, Some(&csrf), title)).await.0, StatusCode::FORBIDDEN);
+    // « Nouvelle liste » : la liste se crée à part, et c'est elle qui se remplit.
+    let (status, headers, _) = call(&f.app, form("/api/use", &cookie, &format!("csrf={csrf}&path=Clients%2Fvisite.md&new=1"))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let url = url_decode(headers.get(header::LOCATION).unwrap().to_str().unwrap().trim_start_matches("/l/"));
+    let next = format!(r#"{{"path":"{url}","line":1,"state":"done"}}"#);
+    let (status, _, json) = call(&f.app, edit(&cookie, Some(&csrf), &next)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(!json.contains("\"moved\":\"~"), "{json}");
+    assert!(std::fs::read_to_string(f.root.join("Clients/visite.md")).unwrap().contains("- [ ] Accueil"), "original toujours intact");
     assert_eq!(count(&f.data.join("personal/u_alice")), 1);
 }
 
@@ -494,8 +515,7 @@ async fn simultaneous_changes_first_wins_and_history_shows_who() {
 async fn a_shared_list_changes_who_it_is_shared_with() {
     let f = fixture("audience");
     let (chef, ccsrf) = login(&f.app, "chef").await;
-    let fill = r#"{"path":"Clients/visite.md","line":1,"state":"progress","expect_state":"todo"}"#;
-    call(&f.app, edit(&chef, Some(&ccsrf), fill)).await;
+    start_list(&f, &chef, &ccsrf, "Clients/visite.md").await;
     let copy = my_copy(&f, "chef", "Clients/visite.md");
     let (_, headers, _) = call(&f.app, form("/api/invite", &chef, &format!("csrf={ccsrf}&path=~%2F{copy}&account=bob&account=inconnu"))).await;
     let url = headers.get(header::LOCATION).unwrap().to_str().unwrap().to_string();
@@ -523,8 +543,7 @@ async fn a_shared_list_changes_who_it_is_shared_with() {
 async fn right_click_menu_follows_rights_and_leaving_needs_confirmation() {
     let f = fixture("leave");
     let (chef, ccsrf) = login(&f.app, "chef").await;
-    let fill = r#"{"path":"Clients/visite.md","line":1,"state":"progress","expect_state":"todo"}"#;
-    call(&f.app, edit(&chef, Some(&ccsrf), fill)).await;
+    start_list(&f, &chef, &ccsrf, "Clients/visite.md").await;
     let copy = my_copy(&f, "chef", "Clients/visite.md");
     let (_, headers, _) = call(&f.app, form("/api/invite", &chef, &format!("csrf={ccsrf}&path=~%2F{copy}&account=bob"))).await;
     let url = headers.get(header::LOCATION).unwrap().to_str().unwrap().to_string();
@@ -664,12 +683,12 @@ async fn program_makes_several_lists_per_template_and_finishes_them() {
     let (_, _, json) = call(&f.app, get("/api/copies?path=Clients%2Fvisite.md", &alice)).await;
     let lists: Vec<crate::protocol::RemoteEntry> = serde_json::from_str(&json).unwrap();
     assert_eq!(lists.len(), 2);
-    // Une case changée sur le modèle ouvert (programme) : une nouvelle liste, jamais une des
-    // listes existantes.
+    // Une case changée sur le modèle est refusée (modèle et liste séparés) ; « Nouvelle
+    // liste » en crée une autre, jamais une des listes existantes.
     let before: Vec<String> = lists.iter().map(|e| e.path.clone()).collect();
-    let (_, _, json) = call(&f.app, edit(&alice, Some(&csrf), r#"{"path":"Clients/visite.md","line":1,"state":"done","expect_state":"todo"}"#)).await;
-    let r: crate::protocol::EditReply = serde_json::from_str(&json).unwrap();
-    let created = r.moved.expect("nouvelle liste");
+    let (status, _, _) = call(&f.app, edit(&alice, Some(&csrf), r#"{"path":"Clients/visite.md","line":1,"state":"done","expect_state":"todo"}"#)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let created = start_list(&f, &alice, &csrf, "Clients/visite.md").await;
     assert!(!before.contains(&created), "{created} ∉ {before:?}");
     let (_, _, json) = call(&f.app, get("/api/copies?path=Clients%2Fvisite.md", &alice)).await;
     let lists: Vec<crate::protocol::RemoteEntry> = serde_json::from_str(&json).unwrap();
@@ -743,10 +762,10 @@ async fn heavy_client_api_follows_the_same_rights() {
     assert!(l.text.contains("- [ ] Accueil") && l.copy && !l.fill && !l.shared);
     assert_eq!(call(&f.app, get("/api/list?path=Interne%2Fsecret.md", &alice)).await.0, StatusCode::FORBIDDEN);
     let body = r#"{"path":"Clients/visite.md","line":1,"state":"done","expect_state":"todo"}"#;
-    let (_, _, json) = call(&f.app, edit(&alice, Some(&csrf), body)).await;
-    let r: crate::protocol::EditReply = serde_json::from_str(&json).unwrap();
+    assert_eq!(call(&f.app, edit(&alice, Some(&csrf), body)).await.0, StatusCode::FORBIDDEN, "un modèle ne se remplit pas");
+    let started = start_list(&f, &alice, &csrf, "Clients/visite.md").await;
     let copy = my_copy(&f, "alice", "Clients/visite.md");
-    assert_eq!(r.moved, Some(format!("~/{copy}")));
+    assert_eq!(started, format!("~/{copy}"));
     // Accueil : la copie dans « mes listes » sous le nom du modèle, la liste ouverte dans les récentes.
     let (_, _, json) = call(&f.app, get("/api/home", &alice)).await;
     let h: crate::protocol::Home = serde_json::from_str(&json).unwrap();
@@ -760,7 +779,7 @@ async fn heavy_client_api_follows_the_same_rights() {
     let conflict = format!(r#"{{"path":"~/{copy}","line":1,"state":"cancel","expect_state":"todo"}}"#);
     let (_, _, json) = call(&f.app, edit(&alice, Some(&csrf), &conflict)).await;
     let refusal: crate::protocol::EditRefusal = serde_json::from_str(&json).unwrap();
-    assert_eq!((refusal.error.as_str(), refusal.state.as_deref()), ("conflict", Some("done")));
+    assert_eq!((refusal.error.as_str(), refusal.state.as_deref()), ("conflict", Some("progress")));
 }
 
 /// Client lourd contre un vrai serveur HTTPS (sur ce poste seulement : pas de pare-feu).
@@ -800,12 +819,13 @@ fn heavy_client_talks_to_a_real_server() {
         assert!(matches!(c.print("Imprimante de test", "Audit", 1, b"%PDF-1.4"), Err(RemoteError::Network(m)) if !m.is_empty()));
         let b = c.browse("Equipe").unwrap();
         assert!(b.entries.iter().any(|e| e.path == "Equipe/tour.md" && e.state == "start"), "{b:?}");
-        // Modèle : la première instruction crée sa liste.
+        // Modèle : il ne se remplit pas ; « Nouvelle liste » crée sa liste, qui se remplit.
         let l = c.list("Equipe/tour.md").unwrap();
         assert!(l.copy && l.text.contains("- [ ] Portes"));
-        let r = c.edit("Equipe/tour.md", 1, Some("done"), None, Some("todo"), None).unwrap();
-        let mine = r.moved.clone().expect("copie");
+        assert!(c.edit("Equipe/tour.md", 1, Some("done"), None, Some("todo"), None).is_err(), "un modèle ne se remplit pas");
+        let mine = c.new_list_from("Equipe/tour.md").unwrap();
         assert!(mine.starts_with("~/c-"));
+        c.edit(&mine, 1, Some("done"), None, Some("todo"), None).unwrap();
         // Conflit : la valeur vue n'est plus la bonne.
         match c.edit(&mine, 1, Some("cancel"), None, Some("todo"), None) {
             Err(RemoteError::Refused(rf)) => assert_eq!((rf.error.as_str(), rf.state.as_deref()), ("conflict", Some("done"))),
@@ -922,7 +942,7 @@ fn heavy_client_talks_to_a_real_server() {
 async fn deleted_or_withdrawn_lists_disappear_everywhere() {
     let f = fixture("gone");
     let (chef, ccsrf) = login(&f.app, "chef").await;
-    call(&f.app, edit(&chef, Some(&ccsrf), r#"{"path":"Clients/visite.md","line":1,"state":"progress","expect_state":"todo"}"#)).await;
+    start_list(&f, &chef, &ccsrf, "Clients/visite.md").await;
     let copy = my_copy(&f, "chef", "Clients/visite.md");
     let (_, headers, _) = call(&f.app, form("/api/invite", &chef, &format!("csrf={ccsrf}&path=~%2F{copy}&account=bob"))).await;
     let url = headers.get(header::LOCATION).unwrap().to_str().unwrap().to_string();
@@ -953,7 +973,7 @@ async fn deleted_or_withdrawn_lists_disappear_everywhere() {
 async fn my_shares_show_who_invited_me_and_whom_i_invited() {
     let f = fixture("myshares");
     let (chef, ccsrf) = login(&f.app, "chef").await;
-    call(&f.app, edit(&chef, Some(&ccsrf), r#"{"path":"Clients/visite.md","line":1,"state":"progress","expect_state":"todo"}"#)).await;
+    start_list(&f, &chef, &ccsrf, "Clients/visite.md").await;
     let copy = my_copy(&f, "chef", "Clients/visite.md");
     let (_, headers, _) = call(&f.app, form("/api/invite", &chef, &format!("csrf={ccsrf}&path=~%2F{copy}&account=bob"))).await;
     let url = headers.get(header::LOCATION).unwrap().to_str().unwrap().to_string();
@@ -980,7 +1000,7 @@ async fn my_shares_show_who_invited_me_and_whom_i_invited() {
 async fn owner_is_shown_admins_only_by_role_are_hidden_and_lists_can_be_renamed() {
     let f = fixture("rename");
     let (chef, ccsrf) = login(&f.app, "chef").await;
-    call(&f.app, edit(&chef, Some(&ccsrf), r#"{"path":"Clients/visite.md","line":1,"state":"progress","expect_state":"todo"}"#)).await;
+    start_list(&f, &chef, &ccsrf, "Clients/visite.md").await;
     let copy = my_copy(&f, "chef", "Clients/visite.md");
     // Renommer sa liste : nom affiché changé, le modèle ne bouge pas.
     let (status, _, _) = call(&f.app, form("/api/rename", &chef, &format!("csrf={ccsrf}&path=~%2F{copy}&name=Visite+ACME"))).await;
@@ -1020,7 +1040,7 @@ async fn owner_is_shown_admins_only_by_role_are_hidden_and_lists_can_be_renamed(
 async fn my_lists_page_people_list_and_deletion_to_trash() {
     let f = fixture("remove");
     let (chef, ccsrf) = login(&f.app, "chef").await;
-    call(&f.app, edit(&chef, Some(&ccsrf), r#"{"path":"Clients/visite.md","line":1,"state":"progress","expect_state":"todo"}"#)).await;
+    start_list(&f, &chef, &ccsrf, "Clients/visite.md").await;
     let copy = my_copy(&f, "chef", "Clients/visite.md");
     // Liste des personnes : une rangée par groupe ou personne, recherche, pas soi-même.
     let (_, _, page) = call(&f.app, get(&format!("/l/~/{copy}"), &chef)).await;
@@ -1077,7 +1097,7 @@ async fn logo_and_opening_animation() {
 async fn moved_folders_and_lists_keep_their_rights_and_sharing() {
     let f = fixture("moved");
     let (chef, ccsrf) = login(&f.app, "chef").await;
-    call(&f.app, edit(&chef, Some(&ccsrf), r#"{"path":"Clients/visite.md","line":1,"state":"progress","expect_state":"todo"}"#)).await;
+    start_list(&f, &chef, &ccsrf, "Clients/visite.md").await;
     let copy = my_copy(&f, "chef", "Clients/visite.md");
     let (_, headers, _) = call(&f.app, form("/api/invite", &chef, &format!("csrf={ccsrf}&path=~%2F{copy}&account=bob"))).await;
     let url = headers.get(header::LOCATION).unwrap().to_str().unwrap().to_string();
@@ -1459,4 +1479,24 @@ async fn shared_printers_are_listed_and_guarded() {
     assert_eq!(call(&f.app, print("Imprimante partagée", "faux", b"%PDF-1.4")).await.0, StatusCode::FORBIDDEN);
     assert_eq!(call(&f.app, print("Autre imprimante", &csrf, b"%PDF-1.4")).await.0, StatusCode::NOT_FOUND);
     assert_eq!(call(&f.app, print("Imprimante partagée", &csrf, b"pas un pdf")).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[test]
+fn personal_spaces_move_to_the_chosen_folder_never_merged() {
+    let base = std::env::temp_dir().join(format!("rcl_move_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (from, to) = (base.join("a"), base.join("b"));
+    std::fs::create_dir_all(from.join("u_alice")).unwrap();
+    std::fs::write(from.join("u_alice/liste.md"), "- [ ] x").unwrap();
+    assert_eq!(super::move_personal(&from, &to), Ok(1));
+    assert!(to.join("u_alice/liste.md").is_file() && !from.join("u_alice").exists());
+    // Dossier choisi déjà rempli : rien n'est mélangé.
+    std::fs::create_dir_all(from.join("u_bob")).unwrap();
+    assert_eq!(super::move_personal(&from, &to), Err("not_empty".into()));
+    assert!(from.join("u_bob").is_dir());
+    assert_eq!(super::move_personal(&from, &from.join("sous")), Err("inside".into()));
+    // Réglage vide : dossier par défaut dans les données.
+    let s = super::ServerSettings::default();
+    assert_eq!(super::personal_root(&s, &base), base.join("server").join("personal"));
+    let _ = std::fs::remove_dir_all(&base);
 }
