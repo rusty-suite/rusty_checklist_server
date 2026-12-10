@@ -811,7 +811,7 @@ dependencies = [
 [[package]]
 name = "checklist_core"
 version = "0.25.1"
-source = "git+https://github.com/rusty-suite/rusty_checklist?rev=09a3ce10b765f52b8b4864d0a90aa3bf2c9c8586#09a3ce10b765f52b8b4864d0a90aa3bf2c9c8586"
+source = "git+https://github.com/rusty-suite/rusty_checklist?rev=be687ba1f4793f4b0b0b5595e932113e8d38f626#be687ba1f4793f4b0b0b5595e932113e8d38f626"
 dependencies = [
  "percent-encoding",
  "rustls",
@@ -3435,8 +3435,8 @@ dependencies = [
 
 [[package]]
 name = "rusty_core"
-version = "0.23.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.23.0#a7e8a7fad8f75b7ec0ca7d57252c32e4979d9572"
+version = "0.24.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.24.0#303908b20483910132679d89a49e9b10566574ff"
 dependencies = [
  "chrono",
  "dirs",
@@ -3448,6 +3448,7 @@ dependencies = [
  "sys-locale",
  "toml 0.8.23",
  "ureq",
+ "windows",
  "windows-sys 0.59.0",
  "winreg",
 ]
@@ -3455,15 +3456,15 @@ dependencies = [
 [[package]]
 name = "rusty_logo"
 version = "0.1.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.23.0#a7e8a7fad8f75b7ec0ca7d57252c32e4979d9572"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.24.0#303908b20483910132679d89a49e9b10566574ff"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "rusty_server"
-version = "0.23.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.23.0#a7e8a7fad8f75b7ec0ca7d57252c32e4979d9572"
+version = "0.24.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.24.0#303908b20483910132679d89a49e9b10566574ff"
 dependencies = [
  "argon2",
  "axum",
@@ -3487,8 +3488,8 @@ dependencies = [
 
 [[package]]
 name = "rusty_ui"
-version = "0.23.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.23.0#a7e8a7fad8f75b7ec0ca7d57252c32e4979d9572"
+version = "0.24.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.24.0#303908b20483910132679d89a49e9b10566574ff"
 dependencies = [
  "egui",
  "egui-phosphor",

@@ -31,6 +31,9 @@ pub struct ServerForm {
     /// Résultat du dernier changement de mot de passe, affiché dans la carte des comptes
     /// (réussite, texte) : une notification passe trop vite pour savoir ce qui a été fait.
     pub notice: Option<(bool, String)>,
+    /// Imprimantes de ce poste (lues en arrière-plan : `lpstat` peut être lent).
+    pub system_printers: Option<Vec<rusty_core::print::Printer>>,
+    pub printers_rx: Option<std::sync::mpsc::Receiver<Vec<rusty_core::print::Printer>>>,
 }
 
 /// Suppression d'un compte : espace personnel à supprimer ou non, export, mot à recopier.
@@ -224,9 +227,84 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     });
+    printers_card(app, ui, &lang, running, &mut changed);
     activity_card(app, ui, &lang, &mut changed);
     if changed {
         app.save_settings();
+    }
+}
+
+/// Lit les imprimantes du poste en arrière-plan.
+fn load_printers(app: &mut App, ctx: &egui::Context) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(rusty_core::print::printers());
+        ctx.request_repaint();
+    });
+    app.server_form.printers_rx = Some(rx);
+}
+
+/// Carte « Imprimantes partagées » : les imprimantes de ce poste que les comptes connectés
+/// peuvent utiliser depuis le programme (papier et orientation du document gardés).
+/// Modifiable serveur arrêté, comme les autres réglages (pris en compte au démarrage).
+fn printers_card(app: &mut App, ui: &mut egui::Ui, lang: &crate::lang::Lang, running: bool, changed: &mut bool) {
+    if let Some(v) = app.server_form.printers_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        app.server_form.system_printers = Some(v);
+        app.server_form.printers_rx = None;
+    }
+    if app.server_form.system_printers.is_none() && app.server_form.printers_rx.is_none() {
+        load_printers(app, ui.ctx());
+    }
+    ui.add_space(tk::SPACE_3);
+    ui.label(Text::Overline.rich(lang.t("printers.title")).color(tk::TEXT_SECONDARY));
+    let mut refresh = false;
+    ui_kit::card(ui, |ui| {
+        ui.label(Text::Caption.rich(lang.t("printers.help")).color(tk::TEXT_SECONDARY));
+        ui.add_enabled_ui(!running, |ui| {
+            let shared = &mut app.settings.server.printers;
+            match &app.server_form.system_printers {
+                None => {
+                    ui.spinner();
+                }
+                Some(list) => {
+                    if list.is_empty() {
+                        ui.label(Text::Body.rich(lang.t("printers.none")).color(tk::TEXT_MUTED));
+                    }
+                    for p in list {
+                        let mut on = shared.contains(&p.name);
+                        ui_kit::setting_row(ui, &p.name, None, |ui| {
+                            let text = lang.t(if on { "settings.on" } else { "settings.off" });
+                            if ui_kit::slider2(ui, &mut on, &text).changed() {
+                                if on {
+                                    shared.push(p.name.clone());
+                                } else {
+                                    shared.retain(|n| n != &p.name);
+                                }
+                                *changed = true;
+                            }
+                        });
+                    }
+                    // Partagées mais plus présentes sur le poste (retirée, renommée) : à retirer.
+                    let missing: Vec<String> = shared.iter().filter(|n| !list.iter().any(|p| &p.name == *n)).cloned().collect();
+                    for name in missing {
+                        ui_kit::setting_row(ui, &name, Some(&lang.t("printers.missing")), |ui| {
+                            if ui_kit::button(ui, &lang.t("printers.remove"), ButtonKind::Quiet).clicked() {
+                                shared.retain(|n| n != &name);
+                                *changed = true;
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            refresh = ui_kit::button_icon(ui, ui_kit::icons::phosphor::ARROWS_CLOCKWISE, &lang.t("printers.refresh"), ButtonKind::Secondary).clicked();
+        });
+    });
+    if refresh {
+        app.server_form.system_printers = None;
+        load_printers(app, ui.ctx());
     }
 }
 

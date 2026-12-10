@@ -105,7 +105,12 @@ pub struct AppState {
     pub web_tickets: Mutex<HashMap<String, (String, u64)>>,
     /// Journal d'activité (qui a fait quoi, et quand).
     pub activity: super::activity::Activity,
+    /// Imprimantes partagées (réglages du serveur) : les seules acceptées par `/api/print`.
+    pub printers: Vec<String>,
 }
+
+/// Taille maximale d'un PDF envoyé à l'impression (polices intégrées comprises).
+pub const PRINT_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// Durée de validité d'un ticket d'ouverture de la vue web (secondes).
 pub const TICKET_SECS: u64 = 60;
@@ -144,6 +149,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/mklist", post(api_mklist))
         .route("/api/use", post(api_use))
         .route("/api/copies", get(api_copies))
+        .route("/api/printers", get(api_printers))
+        // Un PDF dépasse la limite générale des requêtes : limite propre à cette route.
+        .route("/api/print", post(api_print).layer(axum::extract::DefaultBodyLimit::max(PRINT_MAX_BYTES)))
         .route("/api/finish", post(api_finish))
         .route("/api/invite", post(api_invite))
         .route("/api/unshare", post(api_unshare))
@@ -2338,6 +2346,61 @@ fn remote_entry(st: &AppState, who: &str, c: &Card) -> crate::protocol::RemoteEn
         modified: (c.modified > 0).then_some(c.modified),
         lists: if c.state == CardState::Start { open_lists_of(st, who, &copies_of(st, who), &c.url).len() } else { 0 },
         finished: c.url.strip_prefix("~/").is_some_and(|f| copies_of(st, who).is_finished(f)),
+    }
+}
+
+/// Imprimantes partagées par le serveur (compte connecté).
+async fn api_printers(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if session(&st, &headers).is_none() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let list: Vec<crate::protocol::ServerPrinter> = st.printers.iter().map(|n| crate::protocol::ServerPrinter { name: n.clone() }).collect();
+    Json(list).into_response()
+}
+
+#[derive(Deserialize)]
+struct PrintQuery {
+    printer: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default = "one")]
+    copies: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// Impression d'un PDF (corps de la requête) sur une imprimante partagée : papier et
+/// orientation lus dans le PDF (`rusty_core::print`). Seules les imprimantes choisies dans
+/// les réglages du serveur sont acceptées.
+async fn api_print(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<PrintQuery>, body: axum::body::Bytes) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let given = headers.get("x-csrf").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !csrf_ok(&csrf, given) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !st.printers.iter().any(|p| p == &q.printer) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !body.starts_with(b"%PDF-") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    // Titre de la file d'attente : nom de fichier sûr, borné.
+    let title = checklist_core::fsio::windows_file_name(&q.title, "checklist");
+    let job = rusty_core::print::PrintJob { title: title.clone(), copies: q.copies.clamp(1, rusty_core::print::MAX_COPIES), output: None };
+    let printer = q.printer.clone();
+    let r = tokio::task::spawn_blocking(move || rusty_core::print::print_pdf(&printer, &body, &job)).await;
+    match r {
+        Ok(Ok(())) => {
+            crate::activity!(st, "Impression de « {title} » par {who} sur {printer}", printer = q.printer);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(e)) => {
+            crate::activity!(st, "Impression refusée par l'imprimante {printer} : {e}", printer = q.printer);
+            (StatusCode::BAD_GATEWAY, e).into_response()
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

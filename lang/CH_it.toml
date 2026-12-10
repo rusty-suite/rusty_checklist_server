@@ -625,3 +625,11 @@ calendar = "Scegli una data"
 generate = "Genera una password"
 copy = "Copia la password"
 locked = "Password bloccata: conservata (si sblocca nel programma)"
+
+[printers]
+title = "Stampanti condivise"
+help = "Gli account connessi possono stampare dal programma sulle stampanti attivate qui (carta e orientamento del documento mantenuti). Modificabile a server fermo."
+none = "Nessuna stampante trovata su questo computer."
+missing = "Non trovata su questo computer"
+remove = "Rimuovi"
+refresh = "Aggiorna"

@@ -625,3 +625,11 @@ calendar = "Choose a date"
 generate = "Generate a password"
 copy = "Copy the password"
 locked = "Password locked: kept (unlocked in the program)"
+
+[printers]
+title = "Shared printers"
+help = "Signed-in accounts can print from the program on the printers turned on here (the document's paper and orientation are kept). Can be changed while the server is stopped."
+none = "No printer found on this computer."
+missing = "Not found on this computer"
+remove = "Remove"
+refresh = "Refresh"
