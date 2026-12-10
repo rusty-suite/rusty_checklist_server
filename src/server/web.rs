@@ -1677,12 +1677,13 @@ async fn api_edit(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Json(
     }
     let Some(tg) = target(&st, &who, &req.path) else { return StatusCode::FORBIDDEN.into_response() };
     let a = access(&st, &who, &tg);
-    // Modèle qu'on peut utiliser sans pouvoir le changer : la modification va dans une copie
-    // personnelle créée à l'instant (l'original reste intact).
+    // Modèle qu'on peut utiliser sans pouvoir le changer : la modification va dans une
+    // **nouvelle** liste personnelle créée à l'instant (l'original reste intact ; jamais dans
+    // une de ses listes existantes, il peut en avoir une par client).
     let (tg, moved) = if a.fill {
         (tg, None)
     } else if a.copy && tg.store.read(&tg.rel).is_some_and(|(d, _)| d.item(req.line).is_some()) {
-        let Some(path) = make_copy(&st, &who, &tg, false) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+        let Some(path) = make_copy(&st, &who, &tg, true) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
         let url = format!("~/{path}");
         let Some(copy) = target(&st, &who, &url) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
         (copy, Some(url))
