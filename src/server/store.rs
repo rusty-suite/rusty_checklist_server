@@ -469,7 +469,8 @@ mod tests {
         let lists = s.all_lists(&|_| true);
         assert_eq!(lists.len(), 1);
         assert_eq!(lists[0].path, "Clients/ACME/audit.md");
-        assert_eq!(lists[0].progress, Some((1, 3, 0)));
+        // Le choix « (OK) b » ne compte pas dans l'avancement (pas de `<!-- count -->`).
+        assert_eq!(lists[0].progress, Some((0, 2, 0)));
         assert!(s.all_lists(&|p| !p.starts_with("Clients")).is_empty());
         let _ = std::fs::remove_dir_all(s.root());
     }

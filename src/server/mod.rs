@@ -66,6 +66,9 @@ pub struct ServerSettings {
     /// Journal d'activité : durée de conservation, export automatique.
     #[serde(default)]
     pub activity: activity::ActivitySettings,
+    /// Imprimantes de ce poste proposées aux programmes connectés (noms du système).
+    #[serde(default)]
+    pub printers: Vec<String>,
     /// N'écouter que sur ce poste (127.0.0.1) : tests, sans fenêtre du pare-feu.
     #[serde(skip)]
     pub loopback_only: bool,
@@ -105,7 +108,7 @@ impl ServerSettings {
 
 impl Default for ServerSettings {
     fn default() -> Self {
-        Self { root: PathBuf::new(), mounts: Vec::new(), port: default_port(), machine_name: default_machine(), extra_names: Vec::new(), announce: true, auto_start: false, activity: Default::default(), loopback_only: false }
+        Self { root: PathBuf::new(), mounts: Vec::new(), port: default_port(), machine_name: default_machine(), extra_names: Vec::new(), announce: true, auto_start: false, activity: Default::default(), printers: Vec::new(), loopback_only: false }
     }
 }
 
@@ -159,6 +162,7 @@ impl Server {
             pending_logins: Default::default(),
             web_tickets: Default::default(),
             activity: activity::Activity::new(data_dir),
+            printers: settings.printers.clone(),
             t: texts,
         });
         let app = web::router(state.clone());

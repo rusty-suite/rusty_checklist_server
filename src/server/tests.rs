@@ -71,6 +71,7 @@ fn fixture(name: &str) -> Fixture {
         pending_logins: Default::default(),
         web_tickets: Default::default(),
         activity: super::activity::Activity::new(&data),
+        printers: vec!["Imprimante partagée".into()],
         t: Arc::new(|k: &str| k.to_string()),
     });
     Fixture { app: router(state.clone()), state, root, data }
@@ -264,7 +265,7 @@ fn live_https_server() {
     let dir = std::env::temp_dir().join(format!("rcl_live_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("listes")).unwrap();
-    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18445, machine_name: "rcl-test".into(), extra_names: vec![], announce: false, auto_start: false, activity: Default::default(), loopback_only: true };
+    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18445, machine_name: "rcl-test".into(), extra_names: vec![], announce: false, auto_start: false, activity: Default::default(), printers: vec![], loopback_only: true };
     let server = super::Server::start(&settings, &dir, Arc::new(RwLock::new(Accounts::default())), Arc::new(|k: &str| k.to_string())).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(800));
     let out = std::process::Command::new("curl").args(["-sk", "-D", "-", "https://127.0.0.1:18445/login"]).output().unwrap();
@@ -290,7 +291,7 @@ fn live_discovery() {
     let dir = std::env::temp_dir().join(format!("rcl_disc_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("listes")).unwrap();
-    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18446, machine_name: "rcl-disc-test".into(), extra_names: vec![], announce: true, auto_start: false, activity: Default::default(), loopback_only: false };
+    let settings = super::ServerSettings { root: dir.join("listes"), mounts: vec![], port: 18446, machine_name: "rcl-disc-test".into(), extra_names: vec![], announce: true, auto_start: false, activity: Default::default(), printers: vec![], loopback_only: false };
     let server = super::Server::start(&settings, &dir, Arc::new(RwLock::new(Accounts::default())), Arc::new(|k: &str| k.to_string())).unwrap();
     let found = rusty_server::mdns::browse(super::SERVICE_TYPE, std::time::Duration::from_secs(4)).unwrap();
     let fp = server.info.fingerprint.clone();
@@ -775,7 +776,7 @@ fn heavy_client_talks_to_a_real_server() {
     acc.accounts[0].rights.insert("Equipe".into(), Perms::up_to(Right::Collaborate));
     acc.set_password("chef", "mot-de-passe-long").unwrap();
     acc.accounts[1].admin = true;
-    let mut settings = super::ServerSettings { mounts: vec![Mount { at: String::new(), path: dir.join("listes") }], port: 18447, loopback_only: true, announce: false, ..Default::default() };
+    let mut settings = super::ServerSettings { mounts: vec![Mount { at: String::new(), path: dir.join("listes") }], port: 18447, loopback_only: true, announce: false, printers: vec!["Imprimante de test".into()], ..Default::default() };
     settings.machine_name = "rcl-client-test".into();
     let server = super::Server::start(&settings, &dir, Arc::new(RwLock::new(acc)), Arc::new(|k: &str| k.to_string())).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(600));
@@ -789,7 +790,14 @@ fn heavy_client_talks_to_a_real_server() {
         assert!(matches!(remote::connect(&base, &wrong, "tech", "mot-de-passe-long"), Err(RemoteError::Certificate { .. })));
         assert!(matches!(remote::connect(&base, &fp, "tech", "faux"), Err(RemoteError::Login)));
         let c = remote::connect(&base, &fp, "tech", "mot-de-passe-long").unwrap();
+        // Standard de compatibilité : le programme connaît la version du serveur.
+        assert_eq!(c.server.as_ref().map(|i| i.protocol), Some(checklist_core::protocol::compat::PROTOCOL));
         assert_eq!(c.user, "tech");
+        // Imprimantes partagées : liste, imprimante non partagée refusée, refus de l'imprimante
+        // (absente du poste) rapporté avec son message.
+        assert_eq!(c.printers().unwrap().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Imprimante de test"]);
+        assert_eq!(c.print("Inconnue", "Audit", 1, b"%PDF-1.4"), Err(RemoteError::NotFound));
+        assert!(matches!(c.print("Imprimante de test", "Audit", 1, b"%PDF-1.4"), Err(RemoteError::Network(m)) if !m.is_empty()));
         let b = c.browse("Equipe").unwrap();
         assert!(b.entries.iter().any(|e| e.path == "Equipe/tour.md" && e.state == "start"), "{b:?}");
         // Modèle : la première instruction crée sa liste.
@@ -1403,4 +1411,52 @@ async fn account_space_two_factor_avatar_and_notifications() {
     let (_, h, _) = call(&f.app, form("/account", &alice, &format!("csrf={csrf}&op=notify&kind_share=on"))).await;
     assert_eq!(h.get(header::LOCATION).unwrap(), "/account?ok=1");
     assert!(!f.state.profiles.read().unwrap().get("alice").wants("admin"));
+}
+
+/// Standard de compatibilité (charte 14) : le serveur se présente sans connexion, répond par
+/// l'erreur standard à une fonction qu'il ne connaît pas, et sert un programme qui annonce
+/// son protocole.
+#[tokio::test]
+async fn server_tells_its_version_and_unknown_functions() {
+    let f = fixture("compat");
+    let (status, _, body) = call(&f.app, Request::get("/api/info").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let info: rusty_core::compat::ApiInfo = serde_json::from_str(&body).unwrap();
+    assert_eq!(info.app, crate::app::APP_ID);
+    assert_eq!(info.protocol, checklist_core::protocol::compat::PROTOCOL);
+    assert!(info.features.iter().any(|x| x == "copies"));
+
+    let (status, _, body) = call(&f.app, Request::get("/api/fonction-future").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let err: rusty_core::compat::ApiError = serde_json::from_str(&body).unwrap();
+    assert_eq!(err.error, rusty_core::compat::UNKNOWN_API);
+
+    // Un programme qui annonce son protocole est servi normalement (protocole minimal 0).
+    let req = Request::get("/api/info").header(rusty_core::compat::PROTOCOL_HEADER, "1").body(Body::empty()).unwrap();
+    assert_eq!(call(&f.app, req).await.0, StatusCode::OK);
+}
+
+/// Imprimantes partagées : liste pour un compte connecté ; impression refusée sans session,
+/// sans jeton anti-CSRF, sur une imprimante non partagée, ou pour autre chose qu'un PDF.
+#[tokio::test]
+async fn shared_printers_are_listed_and_guarded() {
+    let f = fixture("printers");
+    let (status, _, _) = call(&f.app, Request::get("/api/printers").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (cookie, csrf) = login(&f.app, "alice").await;
+    let (status, _, body) = call(&f.app, get("/api/printers", &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: Vec<checklist_core::protocol::ServerPrinter> = serde_json::from_str(&body).unwrap();
+    assert_eq!(list.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Imprimante partagée"]);
+    let print = |printer: &str, csrf: &str, body: &'static [u8]| {
+        Request::post(format!("/api/print?printer={}&title=Audit&copies=1", checklist_core::connection::enc(printer)))
+            .header(header::COOKIE, &cookie)
+            .header("x-csrf", csrf)
+            .header(header::CONTENT_TYPE, "application/pdf")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    assert_eq!(call(&f.app, print("Imprimante partagée", "faux", b"%PDF-1.4")).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&f.app, print("Autre imprimante", &csrf, b"%PDF-1.4")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&f.app, print("Imprimante partagée", &csrf, b"pas un pdf")).await.0, StatusCode::BAD_REQUEST);
 }
