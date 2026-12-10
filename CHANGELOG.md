@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.13.1] - 2026-12-10
+
 ### Corrigé
 - Une case changée sur un modèle ouvert crée une **nouvelle liste** au lieu d'écrire dans une des listes existantes de ce modèle (programme Rusty Checklist v0.25.1).
 
