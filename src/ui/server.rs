@@ -229,6 +229,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     });
     printers_card(app, ui, &lang, running, &mut changed);
     personal_card(app, ui, &lang, running, &mut changed);
+    hidden_card(app, ui, &lang, running, &mut changed);
+    maintenance_card(app, ui, &lang);
     activity_card(app, ui, &lang, &mut changed);
     if changed {
         app.save_settings();
@@ -282,6 +284,122 @@ fn personal_card(app: &mut App, ui: &mut egui::Ui, lang: &crate::lang::Lang, run
                 _ => e,
             };
             app.toasts.push(Tone::Error, lang.t("personal.move_failed"), text);
+        }
+    }
+}
+
+/// Carte « Dossiers cachés » : dossiers de l'arborescence jamais montrés ni ouverts (web et
+/// programme). Le dossier des espaces des comptes et les données du serveur sont toujours
+/// cachés, même placés dans un dossier partagé. Serveur arrêté (pris en compte au démarrage).
+fn hidden_card(app: &mut App, ui: &mut egui::Ui, lang: &crate::lang::Lang, running: bool, changed: &mut bool) {
+    let now = ui.input(|i| i.time);
+    if app.server_form.folders.is_empty() || now - app.server_form.folders_at > 10.0 {
+        let mut s = app.settings.server.clone();
+        s.migrate();
+        app.server_form.folders = crate::server::store::Store::with_mounts(&s.valid_mounts()).tree_dirs();
+        app.server_form.folders_at = now;
+    }
+    ui.add_space(tk::SPACE_3);
+    ui.label(Text::Overline.rich(lang.t("hidden.title")).color(tk::TEXT_SECONDARY));
+    let choices: Vec<String> = app.server_form.folders.iter().filter(|f| !f.is_empty() && !app.settings.server.hidden_folders.contains(f)).cloned().collect();
+    let id = egui::Id::new("srv_hidden_pick");
+    let mut pick: usize = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0).min(choices.len().saturating_sub(1));
+    let (mut add, mut remove) = (false, None);
+    ui_kit::card(ui, |ui| {
+        ui.add(egui::Label::new(Text::Caption.rich(lang.t("hidden.help")).color(tk::TEXT_SECONDARY)).wrap());
+        ui.add_enabled_ui(!running, |ui| {
+            if app.settings.server.hidden_folders.is_empty() {
+                ui.label(Text::Body.rich(lang.t("hidden.none")).color(tk::TEXT_MUTED));
+            }
+            for (i, f) in app.settings.server.hidden_folders.iter().enumerate() {
+                ui_kit::setting_row(ui, f, None, |ui| {
+                    if ui_kit::button(ui, &lang.t("hidden.show"), ButtonKind::Quiet).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if !choices.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui_kit::select(ui, "srv_hidden_select", &mut pick, &choices) {
+                        ui.ctx().data_mut(|d| d.insert_temp(id, pick));
+                    }
+                    add = ui_kit::button(ui, &lang.t("hidden.hide"), ButtonKind::Secondary).clicked();
+                });
+            }
+        });
+        if running {
+            ui.label(Text::Caption.rich(lang.t("personal.stopped_only")).color(tk::TEXT_MUTED));
+        }
+    });
+    if let Some(i) = remove {
+        app.settings.server.hidden_folders.remove(i);
+        *changed = true;
+    }
+    if add {
+        if let Some(f) = choices.get(pick) {
+            app.settings.server.hidden_folders.push(f.clone());
+            app.settings.server.hidden_folders.sort();
+            *changed = true;
+        }
+    }
+}
+
+/// Carte « Maintenance » : vider les caches du serveur en marche, réparer les profils et
+/// espaces des comptes endommagés (voir `server::repair`). Rien n'est jamais effacé : un
+/// fichier illisible est mis de côté avant d'être recréé.
+fn maintenance_card(app: &mut App, ui: &mut egui::Ui, lang: &crate::lang::Lang) {
+    ui.add_space(tk::SPACE_3);
+    ui.label(Text::Overline.rich(lang.t("maintenance.title")).color(tk::TEXT_SECONDARY));
+    let (mut clear, mut repair) = (false, false);
+    let running = app.server.is_some();
+    ui_kit::card(ui, |ui| {
+        ui_kit::setting_row(ui, &lang.t("maintenance.cache"), Some(&lang.t("maintenance.cache_help")), |ui| {
+            clear = ui_kit::button_enabled(ui, running, &lang.t("maintenance.cache_button"), ButtonKind::Secondary).clicked();
+        });
+        ui_kit::row_separator(ui);
+        ui_kit::setting_row(ui, &lang.t("maintenance.repair"), Some(&lang.t("maintenance.repair_help")), |ui| {
+            repair = ui_kit::button(ui, &lang.t("maintenance.repair_button"), ButtonKind::Secondary).clicked();
+        });
+    });
+    if clear {
+        if let Some(s) = &app.server {
+            s.clear_cache();
+            app.toasts.push(Tone::Success, lang.t("maintenance.cache_done"), String::new());
+        }
+    }
+    if repair {
+        let root = crate::server::personal_root(&app.settings.server, &app.work_dir);
+        let names: Vec<String> = app.accounts.read().map(|a| a.accounts.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
+        let mut s = app.settings.server.clone();
+        s.migrate();
+        let tree = crate::server::store::Store::with_mounts(&s.valid_mounts());
+        let in_tree = |p: &str| tree.resolve(p).is_some_and(|f| f.is_file());
+        match crate::server::repair::repair(&app.work_dir, &root, &names, &in_tree) {
+            Ok(r) => {
+                // Serveur en marche : il relit ce qui vient d'être réparé.
+                if let Some(s) = &app.server {
+                    s.clear_cache();
+                }
+                if r.is_clean() {
+                    app.toasts.push(Tone::Success, lang.t("maintenance.repair_clean"), String::new());
+                } else {
+                    let text = lang.tf(
+                        "maintenance.repair_report",
+                        &[
+                            ("profiles", if r.profiles_reset { "1" } else { "0" }),
+                            ("spaces", &r.spaces_created.to_string()),
+                            ("indexes", &r.indexes_rebuilt.to_string()),
+                            ("entries", &r.entries_removed.to_string()),
+                            ("links", &r.links_fixed.to_string()),
+                            ("files", &r.files_renamed.to_string()),
+                        ],
+                    );
+                    app.toasts.push(Tone::Success, lang.t("maintenance.repair_done"), text);
+                }
+            }
+            Err(e) => {
+                app.toasts.push(Tone::Error, lang.t("maintenance.repair_failed"), e);
+            }
         }
     }
 }

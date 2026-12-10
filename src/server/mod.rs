@@ -27,6 +27,7 @@ pub mod discovery;
 pub mod history;
 pub mod offboard;
 pub mod reconcile;
+pub mod repair;
 pub mod shares;
 pub mod store;
 pub mod web;
@@ -73,6 +74,10 @@ pub struct ServerSettings {
     /// vide : dans le dossier de données (voir [`personal_root`]).
     #[serde(default, skip_serializing_if = "path_is_empty")]
     pub personal_dir: PathBuf,
+    /// Dossiers de l'arborescence cachés (chemins comme « Interne/Archives ») : jamais montrés
+    /// ni ouverts, sur le web comme dans le programme.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_folders: Vec<String>,
     /// N'écouter que sur ce poste (127.0.0.1) : tests, sans fenêtre du pare-feu.
     #[serde(skip)]
     pub loopback_only: bool,
@@ -112,8 +117,29 @@ impl ServerSettings {
 
 impl Default for ServerSettings {
     fn default() -> Self {
-        Self { root: PathBuf::new(), mounts: Vec::new(), port: default_port(), machine_name: default_machine(), extra_names: Vec::new(), announce: true, auto_start: false, activity: Default::default(), printers: Vec::new(), personal_dir: PathBuf::new(), loopback_only: false }
+        Self { root: PathBuf::new(), mounts: Vec::new(), port: default_port(), machine_name: default_machine(), extra_names: Vec::new(), announce: true, auto_start: false, activity: Default::default(), printers: Vec::new(), personal_dir: PathBuf::new(), hidden_folders: Vec::new(), loopback_only: false }
     }
+}
+
+/// Dossiers réels à cacher dans l'arborescence : ceux choisis, et **toujours** le dossier
+/// des espaces des comptes et le dossier de données du serveur (s'ils se trouvent dans un
+/// dossier partagé, ils ne doivent jamais apparaître dans les explorateurs).
+pub fn hidden_dirs(settings: &ServerSettings, data_dir: &Path, mounts: &[store::Mount]) -> Vec<PathBuf> {
+    let tree = store::Store::with_mounts(mounts);
+    let mut out: Vec<PathBuf> = settings.hidden_folders.iter().filter_map(|f| tree.resolve(f)).collect();
+    out.push(personal_root(settings, data_dir));
+    // Données du serveur : le dossier entier, ou seulement ses fichiers du serveur si un
+    // dossier partagé se trouve dedans (sinon tout le partage disparaîtrait).
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let contains_mount = |d: &Path| mounts.iter().any(|m| canon(&m.path).starts_with(canon(d)));
+    if contains_mount(data_dir) {
+        out.push(data_dir.join("server"));
+    } else {
+        out.push(data_dir.to_path_buf());
+    }
+    // Jamais un dossier qui contient un dossier partagé.
+    out.retain(|d| !contains_mount(d));
+    out
 }
 
 /// Dossier des espaces personnels par défaut : `<données>/server/personal`.
@@ -206,7 +232,7 @@ impl Server {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let state = Arc::new(web::AppState {
             accounts,
-            store: Arc::new(store::Store::with_mounts(&mounts)),
+            store: Arc::new(store::Store::with_mounts(&mounts).with_hidden(&hidden_dirs(&settings, data_dir, &mounts))),
             shares: RwLock::new(load_shares(data_dir, &mounts)),
             history: history::History::new(data_dir),
             data_dir: data_dir.to_path_buf(),
@@ -331,6 +357,24 @@ impl Server {
 
     pub fn shares(&self) -> &RwLock<shares::Shares> {
         &self.state.shares
+    }
+
+    /// Vide les caches du serveur en marche : espaces personnels ouverts (relus au prochain
+    /// accès), puis partages et profils relus depuis le disque (après une réparation, ou des
+    /// fichiers changés hors du programme). Les listes ne sont jamais gardées en mémoire.
+    pub fn clear_cache(&self) {
+        if let Ok(mut p) = self.state.personal.lock() {
+            p.clear();
+        }
+        let mut fresh = shares::Shares::load(&self.state.data_dir);
+        fresh.retain_existing(|p| self.state.store.resolve(p).is_some_and(|f| f.is_file()));
+        if let Ok(mut s) = self.state.shares.write() {
+            *s = fresh;
+        }
+        if let Ok(mut p) = self.state.profiles.write() {
+            *p = rusty_server::profile::Profiles::load(&self.state.data_dir);
+        }
+        log::info!("Caches du serveur vidés");
     }
 
     pub fn stop(mut self) {
