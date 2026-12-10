@@ -810,11 +810,12 @@ dependencies = [
 
 [[package]]
 name = "checklist_core"
-version = "0.24.0"
-source = "git+https://github.com/rusty-suite/rusty_checklist?rev=8e6ee5de88885e4d98a0e62945659208f8b99cf7#8e6ee5de88885e4d98a0e62945659208f8b99cf7"
+version = "0.25.1"
+source = "git+https://github.com/rusty-suite/rusty_checklist?rev=849196bf9bc60f27833c724be8778615dbdd911a#849196bf9bc60f27833c724be8778615dbdd911a"
 dependencies = [
  "percent-encoding",
  "rustls",
+ "rusty_core",
  "serde",
  "serde_json",
  "sha2",
@@ -3402,7 +3403,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty_checklist_server"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "argon2",
  "axum",
@@ -3434,8 +3435,8 @@ dependencies = [
 
 [[package]]
 name = "rusty_core"
-version = "0.22.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.22.0#d1bef834517c2bf2f462ef270e4087ad2baa0d57"
+version = "0.24.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.24.0#303908b20483910132679d89a49e9b10566574ff"
 dependencies = [
  "chrono",
  "dirs",
@@ -3447,6 +3448,7 @@ dependencies = [
  "sys-locale",
  "toml 0.8.23",
  "ureq",
+ "windows",
  "windows-sys 0.59.0",
  "winreg",
 ]
@@ -3454,15 +3456,15 @@ dependencies = [
 [[package]]
 name = "rusty_logo"
 version = "0.1.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.22.0#d1bef834517c2bf2f462ef270e4087ad2baa0d57"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.24.0#303908b20483910132679d89a49e9b10566574ff"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "rusty_server"
-version = "0.22.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.22.0#d1bef834517c2bf2f462ef270e4087ad2baa0d57"
+version = "0.24.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.24.0#303908b20483910132679d89a49e9b10566574ff"
 dependencies = [
  "argon2",
  "axum",
@@ -3476,6 +3478,7 @@ dependencies = [
  "percent-encoding",
  "rcgen",
  "rustls-pemfile",
+ "rusty_core",
  "serde",
  "serde_json",
  "sha1",
@@ -3485,8 +3488,8 @@ dependencies = [
 
 [[package]]
 name = "rusty_ui"
-version = "0.22.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.22.0#d1bef834517c2bf2f462ef270e4087ad2baa0d57"
+version = "0.24.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.24.0#303908b20483910132679d89a49e9b10566574ff"
 dependencies = [
  "egui",
  "egui-phosphor",

@@ -105,12 +105,31 @@ pub struct AppState {
     pub web_tickets: Mutex<HashMap<String, (String, u64)>>,
     /// Journal d'activité (qui a fait quoi, et quand).
     pub activity: super::activity::Activity,
+    /// Imprimantes partagées (réglages du serveur) : les seules acceptées par `/api/print`.
+    pub printers: Vec<String>,
 }
+
+/// Taille maximale d'un PDF envoyé à l'impression (polices intégrées comprises).
+pub const PRINT_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// Durée de validité d'un ticket d'ouverture de la vue web (secondes).
 pub const TICKET_SECS: u64 = 60;
 
+/// Ce que le serveur dit de lui-même (`GET /api/info`, charte 14). Protocole et capacités
+/// sont dans `checklist_core::protocol::compat`, partagés avec le programme.
+pub fn api_info() -> rusty_core::compat::ApiInfo {
+    rusty_core::compat::ApiInfo {
+        app: crate::app::APP_ID.to_string(),
+        version: crate::app::VERSION.to_string(),
+        protocol: checklist_core::protocol::compat::PROTOCOL,
+        min_client_protocol: checklist_core::protocol::compat::MIN_CLIENT_PROTOCOL,
+        features: checklist_core::protocol::compat::FEATURES.iter().map(|f| f.to_string()).collect(),
+    }
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
+    let info = Arc::new(api_info());
+    let (info_route, info_fallback, info_guard) = (info.clone(), info.clone(), info);
     Router::new()
         .route("/", get(home))
         .route("/login", get(login_page).post(login))
@@ -130,6 +149,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/mklist", post(api_mklist))
         .route("/api/use", post(api_use))
         .route("/api/copies", get(api_copies))
+        .route("/api/printers", get(api_printers))
+        // Un PDF dépasse la limite générale des requêtes : limite propre à cette route.
+        .route("/api/print", post(api_print).layer(axum::extract::DefaultBodyLimit::max(PRINT_MAX_BYTES)))
         .route("/api/finish", post(api_finish))
         .route("/api/invite", post(api_invite))
         .route("/api/unshare", post(api_unshare))
@@ -161,7 +183,11 @@ pub fn router(state: Arc<AppState>) -> Router {
 {}", rusty_server::notify::BELL_CSS, rusty_server::profile::AVATAR_CSS)) }))
         .route("/static/logo.svg", get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], LOGO_SVG) }))
         .route("/static/favicon.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], FAVICON_PNG) }))
+        // Compatibilité (charte 14) : identité du serveur, fonction inconnue, programme trop ancien.
+        .route("/api/info", get(move || async move { rusty_server::compat::info_response(&info_route) }))
+        .fallback(move |uri: axum::http::Uri| async move { rusty_server::compat::unknown_api(&info_fallback, uri.path()) })
         .with_state(state)
+        .layer(axum::middleware::from_fn(move |req, next| rusty_server::compat::guard(info_guard.clone(), req, next)))
         .layer(axum::middleware::map_response(rusty_server::web::security_headers))
         .layer(axum::middleware::from_fn(remember_target))
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
@@ -1534,8 +1560,12 @@ async fn export_list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Ur
     let t = &st.t;
     if q.format == "md" {
         let text = crate::markdown::write(&doc);
-        let file = format!("{}.md", name.replace(['"', '\\', '/', '\r', '\n'], "_"));
-        return ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\""))], text).into_response();
+        // Nom : le premier titre de la liste, valable sous Windows (comme le programme). En-tête
+        // RFC 6266 : un nom ASCII de repli, puis le vrai nom (accents) encodé en UTF-8.
+        let file = format!("{}.md", doc.export_name(&name));
+        let ascii: String = file.chars().map(|c| if c.is_ascii() && c != '"' && c != '\\' { c } else { '_' }).collect();
+        let disposition = format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{}", checklist_core::connection::enc(&file));
+        return ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, disposition)], text).into_response();
     }
     let state = |s: State| t(s.key());
     let generated = t("export.generated").replace("{app}", "Rusty Checklist").replace("{date}", &format_date(now_secs()));
@@ -1565,7 +1595,7 @@ async fn template_editor(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap
 
 /// Boutons d'insertion de l'éditeur : (clé de langue, texte inséré, en début de ligne, recul du
 /// curseur depuis la fin) — comme le mode Texte du programme.
-const EDITOR_SNIPPETS: [(&str, &str, bool, usize); 7] = [
+const EDITOR_SNIPPETS: [(&str, &str, bool, usize); 8] = [
     ("editor.type_title", "# ", true, 0),
     ("editor.type_section", "## ", true, 0),
     ("editor.type_task", "- [ ] ", true, 0),
@@ -1573,6 +1603,7 @@ const EDITOR_SNIPPETS: [(&str, &str, bool, usize); 7] = [
     ("editor.type_field", "-  {}", true, 3),
     ("editor.snippet_note", " {}", false, 1),
     ("editor.snippet_noprint", " <!-- noprint -->", false, 0),
+    ("editor.snippet_count", " <!-- count -->", false, 0),
 ];
 
 fn editor_tools(st: &AppState) -> String {
@@ -1601,7 +1632,7 @@ fn editor_html(st: &AppState, who: &str, rel: &str, text: &str, csrf: &str, mess
         base = esc(&super::store::content_hash(text)),
         text = esc(text),
         syntax_title = esc(&t("web.syntax")),
-        syntax = esc("# Titre\n## Section\n- [ ] Tâche   ([En cours] [Validé] [Annulé])\n- ( ) Choix OK / Pas OK   ((OK) (Pas OK))\n- Champ {}\n- Date {} <!-- date -->\n- Mot de passe {} <!-- password -->   (words=3 sep=space chars=20 symbols upper nodigits locked)\n- [ ] Tâche {note}\n- [ ] Ligne non imprimée <!-- noprint -->\n<!-- keep-sections -->   (en tête : sections entières sur une page)\n---   (séparateur)"),
+        syntax = esc("# Titre\n## Section\n- [ ] Tâche   ([En cours] [Validé] [Annulé])\n- ( ) Choix OK / Pas OK   ((OK) (Pas OK))\n- Champ {}\n- Date {} <!-- date -->\n- Mot de passe {} <!-- password -->   (words=3 sep=space chars=20 symbols upper nodigits locked)\n- [ ] Tâche {note}\n- [ ] Ligne non imprimée <!-- noprint -->\n- ( ) Choix compté dans l'avancement <!-- count -->   (<!-- nocount --> : ne pas compter)\n<!-- keep-sections -->   (en tête : sections entières sur une page)\n---   (séparateur)"),
         save = esc(&t("web.save_template")),
         url = path_url(rel),
         cancel = esc(&t("web.cancel")),
@@ -2318,6 +2349,61 @@ fn remote_entry(st: &AppState, who: &str, c: &Card) -> crate::protocol::RemoteEn
     }
 }
 
+/// Imprimantes partagées par le serveur (compte connecté).
+async fn api_printers(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if session(&st, &headers).is_none() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let list: Vec<crate::protocol::ServerPrinter> = st.printers.iter().map(|n| crate::protocol::ServerPrinter { name: n.clone() }).collect();
+    Json(list).into_response()
+}
+
+#[derive(Deserialize)]
+struct PrintQuery {
+    printer: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default = "one")]
+    copies: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// Impression d'un PDF (corps de la requête) sur une imprimante partagée : papier et
+/// orientation lus dans le PDF (`rusty_core::print`). Seules les imprimantes choisies dans
+/// les réglages du serveur sont acceptées.
+async fn api_print(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<PrintQuery>, body: axum::body::Bytes) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let given = headers.get("x-csrf").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !csrf_ok(&csrf, given) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !st.printers.iter().any(|p| p == &q.printer) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !body.starts_with(b"%PDF-") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    // Titre de la file d'attente : nom de fichier sûr, borné.
+    let title = checklist_core::fsio::windows_file_name(&q.title, "checklist");
+    let job = rusty_core::print::PrintJob { title: title.clone(), copies: q.copies.clamp(1, rusty_core::print::MAX_COPIES), output: None };
+    let printer = q.printer.clone();
+    let r = tokio::task::spawn_blocking(move || rusty_core::print::print_pdf(&printer, &body, &job)).await;
+    match r {
+        Ok(Ok(())) => {
+            crate::activity!(st, "Impression de « {title} » par {who} sur {printer}", printer = q.printer);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(e)) => {
+            crate::activity!(st, "Impression refusée par l'imprimante {printer} : {e}", printer = q.printer);
+            (StatusCode::BAD_GATEWAY, e).into_response()
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 struct CopiesQuery {
     #[serde(default)]
@@ -2399,8 +2485,9 @@ fn search_cards(st: &AppState, who: &str, query: &str) -> Vec<Card> {
     let shares = st.shares.read().map(|s| s.clone()).unwrap_or_default();
     let copies = copies_of(st, who);
     let mut cards = my_checklists(st, who);
+    // Modèles trouvés : le modèle lui-même (ses listes sont dans « Mes listes »).
     for e in st.store.all_lists(&|p| visible(st, who, p)) {
-        if let Some(c) = shared_tree_card(st, who, &copies, &shares, &e.path, e.progress) {
+        if let Some(c) = template_first_card(st, who, &copies, &shares, &e.path, e.progress) {
             cards.push(c);
         }
     }
