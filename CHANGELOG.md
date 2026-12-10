@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.15.0] - 2026-12-10
+
 ### Ajouté
 - Réglage « Espaces des comptes » : choix du dossier où le serveur range l'espace personnel de chaque compte (sous-dossiers `u_<compte>`). Changer de dossier y déplace les espaces existants, sans jamais les mélanger avec un dossier déjà rempli. Par défaut : `server/personal` dans le dossier de données.
 
