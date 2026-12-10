@@ -663,13 +663,23 @@ async fn program_makes_several_lists_per_template_and_finishes_them() {
     let (_, _, json) = call(&f.app, get("/api/copies?path=Clients%2Fvisite.md", &alice)).await;
     let lists: Vec<crate::protocol::RemoteEntry> = serde_json::from_str(&json).unwrap();
     assert_eq!(lists.len(), 2);
-    let first = lists[0].path.clone();
+    // Une case changée sur le modèle ouvert (programme) : une nouvelle liste, jamais une des
+    // listes existantes.
+    let before: Vec<String> = lists.iter().map(|e| e.path.clone()).collect();
+    let (_, _, json) = call(&f.app, edit(&alice, Some(&csrf), r#"{"path":"Clients/visite.md","line":1,"state":"done","expect_state":"todo"}"#)).await;
+    let r: crate::protocol::EditReply = serde_json::from_str(&json).unwrap();
+    let created = r.moved.expect("nouvelle liste");
+    assert!(!before.contains(&created), "{created} ∉ {before:?}");
+    let (_, _, json) = call(&f.app, get("/api/copies?path=Clients%2Fvisite.md", &alice)).await;
+    let lists: Vec<crate::protocol::RemoteEntry> = serde_json::from_str(&json).unwrap();
+    assert_eq!(lists.len(), 3);
+    let first = lists.iter().find(|e| e.path != created).unwrap().path.clone();
     let finish = |v: &str| form("/api/finish", &alice, &format!("csrf={csrf}&path={}&finished={v}", rusty_server::web::enc(&first)));
     assert_eq!(call(&f.app, form("/api/finish", &alice, &format!("csrf=faux&path={}&finished=1", rusty_server::web::enc(&first)))).await.0, StatusCode::FORBIDDEN);
     assert_eq!(call(&f.app, finish("1")).await.0, StatusCode::OK);
     let (_, _, json) = call(&f.app, get("/api/copies?path=Clients%2Fvisite.md", &alice)).await;
     let lists: Vec<crate::protocol::RemoteEntry> = serde_json::from_str(&json).unwrap();
-    assert_eq!(lists.len(), 1);
+    assert_eq!(lists.len(), 2, "3 listes, dont une terminée");
     let (_, _, json) = call(&f.app, get("/api/home", &alice)).await;
     let home: crate::protocol::Home = serde_json::from_str(&json).unwrap();
     assert!(home.mine.iter().any(|e| e.path == first && e.finished), "{:?}", home.mine);
