@@ -9,9 +9,12 @@ use super::shares::Shares;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-/// Espace personnel d'un compte (copies des modèles, listes créées).
+/// Espace personnel d'un compte (copies des modèles, listes créées), dans le dossier des
+/// espaces choisi dans les réglages du serveur (relus ici : la page « Comptes » et le serveur
+/// en marche voient toujours le même dossier, voir `server::personal_root`).
 pub fn personal_dir(data_dir: &Path, account: &str) -> PathBuf {
-    data_dir.join("server").join("personal").join(format!("u_{}", account.to_lowercase()))
+    let settings: crate::app::Settings = rusty_core::settings::load(data_dir);
+    super::personal_root(&settings.server, data_dir).join(format!("u_{}", account.to_lowercase()))
 }
 
 /// Listes de l'espace personnel : (fichier, nom affiché).

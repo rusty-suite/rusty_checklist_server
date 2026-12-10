@@ -228,9 +228,61 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     printers_card(app, ui, &lang, running, &mut changed);
+    personal_card(app, ui, &lang, running, &mut changed);
     activity_card(app, ui, &lang, &mut changed);
     if changed {
         app.save_settings();
+    }
+}
+
+/// Carte « Espaces des comptes » : où le serveur range l'espace personnel de chaque compte
+/// (un dossier `u_<compte>` : ses listes et copies de modèles). Changer de dossier y déplace
+/// les espaces existants (jamais de fusion avec un dossier déjà rempli). Serveur arrêté.
+fn personal_card(app: &mut App, ui: &mut egui::Ui, lang: &crate::lang::Lang, running: bool, changed: &mut bool) {
+    let current = crate::server::personal_root(&app.settings.server, &app.work_dir);
+    let custom = !app.settings.server.personal_dir.as_os_str().is_empty();
+    ui.add_space(tk::SPACE_3);
+    ui.label(Text::Overline.rich(lang.t("personal.title")).color(tk::TEXT_SECONDARY));
+    let mut pick: Option<std::path::PathBuf> = None;
+    ui_kit::card(ui, |ui| {
+        ui.add(egui::Label::new(Text::Caption.rich(lang.t("personal.help")).color(tk::TEXT_SECONDARY)).wrap());
+        ui_kit::copy_value(ui, "srv_personal_dir", &current.display().to_string());
+        if !custom {
+            ui.label(Text::Caption.rich(lang.t("personal.default")).color(tk::TEXT_MUTED));
+        }
+        ui.add_enabled_ui(!running, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui_kit::button_icon(ui, ui_kit::icons::phosphor::FOLDER_OPEN, &lang.t("personal.choose"), ButtonKind::Secondary).clicked() {
+                    pick = rfd::FileDialog::new().pick_folder();
+                }
+                if custom && ui_kit::button(ui, &lang.t("personal.reset"), ButtonKind::Quiet).clicked() {
+                    pick = Some(crate::server::default_personal_root(&app.work_dir));
+                }
+            });
+        });
+        if running {
+            ui.label(Text::Caption.rich(lang.t("personal.stopped_only")).color(tk::TEXT_MUTED));
+        }
+    });
+    let Some(new) = pick else { return };
+    if new == current {
+        return;
+    }
+    match crate::server::move_personal(&current, &new) {
+        Ok(n) => {
+            let default = crate::server::default_personal_root(&app.work_dir);
+            app.settings.server.personal_dir = if new == default { std::path::PathBuf::new() } else { new.clone() };
+            *changed = true;
+            app.toasts.push(Tone::Success, lang.tf("personal.moved", &[("n", &n.to_string())]), new.display().to_string());
+        }
+        Err(e) => {
+            let text = match e.as_str() {
+                "not_empty" => lang.t("personal.not_empty"),
+                "inside" => lang.t("personal.inside"),
+                _ => e,
+            };
+            app.toasts.push(Tone::Error, lang.t("personal.move_failed"), text);
+        }
     }
 }
 
