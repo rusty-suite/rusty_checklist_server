@@ -141,11 +141,17 @@ pub fn run(st: &AppState) -> Report {
 }
 
 /// Windows : marqueur caché aussi dans l'Explorateur (sinon il reste seulement « .rcl-folder »).
+/// Attribut posé par l'API (`SetFileAttributesW`), sans lancer `attrib`.
 fn hide(path: &Path) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("attrib").arg("+h").arg(path).creation_flags(0x0800_0000).status();
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
+        let Ok(meta) = std::fs::metadata(path) else { return };
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        // SAFETY : chemin terminé par un zéro, vivant pendant l'appel ; attributs existants gardés.
+        unsafe { SetFileAttributesW(wide.as_ptr(), meta.file_attributes() | FILE_ATTRIBUTE_HIDDEN) };
     }
     #[cfg(not(windows))]
     let _ = path;
@@ -240,5 +246,21 @@ mod tests {
         assert_eq!(rebase("Clients/ACME/audit.md", "Clients/ACME", "Archives/ACME").as_deref(), Some("Archives/ACME/audit.md"));
         assert_eq!(rebase("Clients/ACMEX/a.md", "Clients/ACME", "Archives/ACME"), None, "préfixe de nom, pas de dossier");
         assert_eq!(rebase("Clients/ACME/a.md", "Clients/ACME", "").as_deref(), Some("a.md"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod hide_tests {
+    /// Machine réelle : le marqueur reçoit l'attribut « caché », ses autres attributs restent.
+    #[test]
+    fn marker_is_hidden_natively() {
+        use std::os::windows::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("rcl_hide_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join(".rcl-folder");
+        std::fs::write(&f, "x").unwrap();
+        super::hide(&f);
+        assert_ne!(std::fs::metadata(&f).unwrap().file_attributes() & 0x2, 0, "FILE_ATTRIBUTE_HIDDEN");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -815,7 +815,7 @@ source = "git+https://github.com/rusty-suite/rusty_checklist?rev=849196bf9bc60f2
 dependencies = [
  "percent-encoding",
  "rustls",
- "rusty_core",
+ "rusty_core 0.24.0",
  "serde",
  "serde_json",
  "sha2",
@@ -3403,7 +3403,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty_checklist_server"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "argon2",
  "axum",
@@ -3419,7 +3419,7 @@ dependencies = [
  "rfd",
  "ring",
  "rustls",
- "rusty_core",
+ "rusty_core 0.26.0",
  "rusty_server",
  "rusty_ui",
  "serde",
@@ -3429,6 +3429,7 @@ dependencies = [
  "tokio-stream",
  "toml 0.8.23",
  "tower",
+ "windows-sys 0.59.0",
  "winresource",
  "zip",
 ]
@@ -3454,17 +3455,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_core"
+version = "0.26.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.26.0#7324dabe1013cf9c0b5cfb4544a5489a87dde631"
+dependencies = [
+ "chrono",
+ "dirs",
+ "log",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sys-locale",
+ "toml 0.8.23",
+ "ureq",
+ "windows",
+ "windows-sys 0.59.0",
+ "winreg",
+]
+
+[[package]]
 name = "rusty_logo"
 version = "0.1.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.24.0#303908b20483910132679d89a49e9b10566574ff"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.26.0#7324dabe1013cf9c0b5cfb4544a5489a87dde631"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "rusty_server"
-version = "0.24.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.24.0#303908b20483910132679d89a49e9b10566574ff"
+version = "0.26.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.26.0#7324dabe1013cf9c0b5cfb4544a5489a87dde631"
 dependencies = [
  "argon2",
  "axum",
@@ -3478,18 +3499,19 @@ dependencies = [
  "percent-encoding",
  "rcgen",
  "rustls-pemfile",
- "rusty_core",
+ "rusty_core 0.26.0",
  "serde",
  "serde_json",
  "sha1",
  "sha2",
  "toml 0.8.23",
+ "windows",
 ]
 
 [[package]]
 name = "rusty_ui"
-version = "0.24.0"
-source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.24.0#303908b20483910132679d89a49e9b10566574ff"
+version = "0.26.0"
+source = "git+https://github.com/rusty-suite/rusty_kit?tag=v0.26.0#7324dabe1013cf9c0b5cfb4544a5489a87dde631"
 dependencies = [
  "egui",
  "egui-phosphor",

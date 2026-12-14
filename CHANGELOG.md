@@ -5,6 +5,12 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.16.1] - 2026-12-14
+
+### Modifié
+- Windows : le marqueur de dossier est caché par l'API (`SetFileAttributesW`) au lieu de lancer `attrib` ; plus aucun outil système lancé.
+- Kit Rusty Suite v0.26.0.
+
 ## [0.16.0] - 2026-12-10
 
 ### Ajouté
