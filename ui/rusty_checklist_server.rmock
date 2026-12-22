@@ -1,0 +1,765 @@
+format: 1
+name: "Rusty Checklist Server"
+description: "Rusty Checklist server: shared folders, accounts, groups and rights, service at startup"
+style:
+  name: "Rusty Suite"
+  colors:
+    window: "#0b1120"
+    panel: "#111827"
+    raised: "#1a2333"
+    border: "#263042"
+    text: "#f1f5f9"
+    text_muted: "#7f8ba0"
+    primary: "#f97316"
+    on_primary: "#ffffff"
+    accent: "#14b8a6"
+    success: "#22c55e"
+    warning: "#eab308"
+    danger: "#ef4444"
+  radius: 6.0
+  font_size: 14.0
+groups:
+  - name: "Screens"
+    color: "#60a5fa"
+  - name: "Dialogs"
+    color: "#fbbf24"
+pages:
+  - id: "server"
+    title: "Server"
+    width: 1200.0
+    height: 1701.0
+    notes: "From src/ui/server.rs (show): 67 components in code order; panels placed where the code puts them. Sizes are approximate."
+    group: "Screens"
+    elements:
+      - id: "header"
+        kind: "header"
+        x: 0.0
+        y: 0.0
+        w: 1200.0
+        h: 56.0
+        text: "Rusty Checklist Server"
+      - id: "menu"
+        kind: "sidebar"
+        x: 0.0
+        y: 56.0
+        w: 220.0
+        h: 1619.0
+        items:
+          - "Server"
+          - "Accounts"
+      - id: "toolbar"
+        kind: "toolbar"
+        x: 220.0
+        y: 56.0
+        w: 980.0
+        h: 44.0
+        text: "Server"
+      - id: "status"
+        kind: "status_bar"
+        x: 0.0
+        y: 1675.0
+        w: 1200.0
+        h: 26.0
+        text: "Ready"
+      - id: "title"
+        kind: "heading"
+        x: 244.0
+        y: 112.0
+        w: 932.0
+        h: 28.0
+        text: "Server"
+      - id: "intro"
+        kind: "text"
+        x: 244.0
+        y: 146.0
+        w: 932.0
+        h: 40.0
+        text: "Share folders of checklists through a web view: templates to copy, lists to fill in together, a personal space for each account, rights per folder."
+        variant: "body"
+      - id: "card"
+        kind: "card"
+        x: 244.0
+        y: 192.0
+        w: 932.0
+        h: 124.0
+      - id: "no_accounts"
+        kind: "banner"
+        x: 260.0
+        y: 208.0
+        w: 900.0
+        h: 48.0
+        text: "No account yet: nobody can sign in."
+        variant: "warning"
+      - id: "import_legacy"
+        kind: "button"
+        x: 260.0
+        y: 264.0
+        w: 260.0
+        h: 32.0
+        text: "Take over from Rusty Checklist…"
+        variant: "secondary"
+      - id: "card_2"
+        kind: "card"
+        x: 244.0
+        y: 320.0
+        w: 932.0
+        h: 308.0
+      - id: "network_help"
+        kind: "text"
+        x: 260.0
+        y: 336.0
+        w: 900.0
+        h: 40.0
+        text: "Rusty Checklist servers found on the local network. Open one in the browser to view and fill its checklists; the fingerprint lets you check the certificate it shows."
+        variant: "body"
+      - id: "network_failed"
+        kind: "banner"
+        x: 260.0
+        y: 382.0
+        w: 900.0
+        h: 48.0
+        text: "Search on the network impossible"
+        variant: "warning"
+      - id: "network_none"
+        kind: "text"
+        x: 260.0
+        y: 438.0
+        w: 900.0
+        h: 20.0
+        text: "No server found on the network."
+        variant: "body"
+      - id: "network_self"
+        kind: "text"
+        x: 260.0
+        y: 464.0
+        w: 900.0
+        h: 17.0
+        text: "This computer"
+        variant: "caption"
+      - id: "network_open"
+        kind: "button"
+        x: 260.0
+        y: 487.0
+        w: 170.0
+        h: 32.0
+        text: "Open in the browser"
+        variant: "secondary"
+      - id: "fingerprint"
+        kind: "text"
+        x: 260.0
+        y: 527.0
+        w: 900.0
+        h: 17.0
+        text: "Certificate fingerprint (SHA-256)"
+        variant: "caption"
+      - id: "network_searching"
+        kind: "text"
+        x: 260.0
+        y: 550.0
+        w: 900.0
+        h: 20.0
+        text: "Searching…"
+        variant: "body"
+      - id: "network_refresh"
+        kind: "button"
+        x: 260.0
+        y: 576.0
+        w: 118.0
+        h: 32.0
+        text: "Search again"
+        variant: "secondary"
+      - id: "card_3"
+        kind: "card"
+        x: 244.0
+        y: 632.0
+        w: 932.0
+        h: 60.0
+      - id: "card_4"
+        kind: "card"
+        x: 244.0
+        y: 664.0
+        w: 932.0
+        h: 206.0
+      - id: "gui_disabled"
+        kind: "text"
+        x: 260.0
+        y: 680.0
+        w: 900.0
+        h: 20.0
+        text: "The server runs as a service: manage it above. Changed settings apply after \"Restart\"."
+        variant: "body"
+      - id: "open_browser"
+        kind: "button"
+        x: 260.0
+        y: 706.0
+        w: 170.0
+        h: 32.0
+        text: "Open in the browser"
+        variant: "secondary"
+      - id: "running"
+        kind: "banner"
+        x: 260.0
+        y: 746.0
+        w: 900.0
+        h: 48.0
+        text: "Server running"
+        variant: "success"
+      - id: "stopped"
+        kind: "banner"
+        x: 260.0
+        y: 802.0
+        w: 900.0
+        h: 48.0
+        text: "The server is stopped: nobody can sign in (browser or client)."
+        variant: "warning"
+      - id: "card_5"
+        kind: "card"
+        x: 244.0
+        y: 874.0
+        w: 932.0
+        h: 635.0
+      - id: "mounts_help"
+        kind: "text"
+        x: 260.0
+        y: 890.0
+        w: 900.0
+        h: 34.0
+        text: "Each folder (or whole drive) appears where you choose in the tree seen by users. Left: its place (empty = at the root; \"Technical/Audits\" puts it in a virtual folder \"Technical\"). Right: the real folder."
+        variant: "caption"
+      - id: "text_field"
+        kind: "text_field"
+        x: 260.0
+        y: 930.0
+        w: 360.0
+        h: 32.0
+      - id: "delete"
+        kind: "icon_button"
+        x: 260.0
+        y: 970.0
+        w: 32.0
+        h: 32.0
+        action: "Delete"
+      - id: "down"
+        kind: "icon_button"
+        x: 260.0
+        y: 1010.0
+        w: 32.0
+        h: 32.0
+        action: "Move down"
+      - id: "up"
+        kind: "icon_button"
+        x: 260.0
+        y: 1050.0
+        w: 32.0
+        h: 32.0
+        action: "Move up"
+      - id: "mount_bad_place"
+        kind: "banner"
+        x: 260.0
+        y: 1090.0
+        w: 900.0
+        h: 48.0
+        text: "Invalid place: {place}"
+        variant: "warning"
+      - id: "mount_missing"
+        kind: "banner"
+        x: 260.0
+        y: 1146.0
+        w: 900.0
+        h: 48.0
+        text: "Folder not found: {path}"
+        variant: "warning"
+      - id: "mounts_drop"
+        kind: "text"
+        x: 260.0
+        y: 1202.0
+        w: 900.0
+        h: 17.0
+        text: "Drag folders or a drive here from the file explorer (or click to choose):"
+        variant: "caption"
+      - id: "port"
+        kind: "toggle"
+        x: 260.0
+        y: 1225.0
+        w: 900.0
+        h: 28.0
+        text: "Port"
+      - id: "machine"
+        kind: "toggle"
+        x: 260.0
+        y: 1259.0
+        w: 900.0
+        h: 28.0
+        text: "Network name"
+      - id: "text_field_2"
+        kind: "text_field"
+        x: 260.0
+        y: 1293.0
+        w: 360.0
+        h: 32.0
+      - id: "domains"
+        kind: "toggle"
+        x: 260.0
+        y: 1333.0
+        w: 900.0
+        h: 28.0
+        text: "Domain names"
+      - id: "text_field_3"
+        kind: "text_field"
+        x: 260.0
+        y: 1367.0
+        w: 360.0
+        h: 32.0
+      - id: "bad_domain"
+        kind: "banner"
+        x: 260.0
+        y: 1407.0
+        w: 900.0
+        h: 48.0
+        text: "Invalid domain name: {name}"
+        variant: "warning"
+      - id: "announce"
+        kind: "toggle"
+        x: 260.0
+        y: 1463.0
+        w: 900.0
+        h: 28.0
+        text: "Visible on the network"
+      - id: "card_6"
+        kind: "card"
+        x: 244.0
+        y: 1513.0
+        w: 932.0
+        h: 134.0
+      - id: "help"
+        kind: "text"
+        x: 260.0
+        y: 1529.0
+        w: 900.0
+        h: 34.0
+        text: "Signed-in accounts can print from the program on the printers turned on here (the document's paper and orientation are kept). Can be changed while the server is stopped."
+        variant: "caption"
+      - id: "none"
+        kind: "text"
+        x: 260.0
+        y: 1569.0
+        w: 900.0
+        h: 20.0
+        text: "No printer found on this computer."
+        variant: "body"
+      - id: "remove"
+        kind: "button"
+        x: 260.0
+        y: 1595.0
+        w: 96.0
+        h: 32.0
+        text: "Remove"
+        variant: "quiet"
+  - id: "accounts"
+    title: "Accounts"
+    width: 1200.0
+    height: 1522.0
+    notes: "From src/ui/server.rs (accounts_page): 34 components in code order; panels placed where the code puts them. Sizes are approximate."
+    group: "Screens"
+    elements:
+      - id: "header"
+        kind: "header"
+        x: 0.0
+        y: 0.0
+        w: 1200.0
+        h: 56.0
+        text: "Rusty Checklist Server"
+      - id: "menu"
+        kind: "sidebar"
+        x: 0.0
+        y: 56.0
+        w: 220.0
+        h: 1440.0
+        items:
+          - "Server"
+          - "Accounts"
+        value: 1.0
+      - id: "toolbar"
+        kind: "toolbar"
+        x: 220.0
+        y: 56.0
+        w: 980.0
+        h: 44.0
+        text: "Accounts"
+      - id: "status"
+        kind: "status_bar"
+        x: 0.0
+        y: 1496.0
+        w: 1200.0
+        h: 26.0
+        text: "Ready"
+      - id: "title"
+        kind: "heading"
+        x: 244.0
+        y: 112.0
+        w: 932.0
+        h: 28.0
+        text: "Accounts and rights"
+      - id: "intro"
+        kind: "text"
+        x: 244.0
+        y: 146.0
+        w: 932.0
+        h: 40.0
+        text: "Create the accounts of the people who use the server, gather them in groups, and give each one rights per folder. Changes apply immediately, even while the server runs."
+        variant: "body"
+      - id: "accounts_help"
+        kind: "text"
+        x: 244.0
+        y: 192.0
+        w: 932.0
+        h: 17.0
+        text: "Each account can have its own rights (one or several per folder) and be a member of groups, which add theirs."
+        variant: "caption"
+      - id: "table"
+        kind: "table"
+        x: 244.0
+        y: 215.0
+        w: 932.0
+        h: 150.0
+        items:
+          - "Name"
+          - "Value"
+      - id: "rights_rule"
+        kind: "text"
+        x: 244.0
+        y: 373.0
+        w: 932.0
+        h: 34.0
+        text: "Rights add up: those of the account, of its groups and of the parent folders all count. Any right lets you see the folder; Manage includes all the others. In the shared folders, a file is a template (using it makes a personal copy) unless it is shared."
+        variant: "caption"
+      - id: "card"
+        kind: "card"
+        x: 244.0
+        y: 413.0
+        w: 932.0
+        h: 840.0
+      - id: "no_account"
+        kind: "banner"
+        x: 260.0
+        y: 429.0
+        w: 900.0
+        h: 48.0
+        text: "No account yet: create one to sign in to the web view."
+        variant: "info"
+      - id: "admin"
+        kind: "checkbox"
+        x: 260.0
+        y: 485.0
+        w: 900.0
+        h: 24.0
+        text: "Administrator"
+      - id: "delete"
+        kind: "button"
+        x: 260.0
+        y: 515.0
+        w: 96.0
+        h: 32.0
+        text: "Delete"
+        variant: "quiet"
+      - id: "text_field"
+        kind: "text_field"
+        x: 260.0
+        y: 555.0
+        w: 360.0
+        h: 32.0
+      - id: "rename"
+        kind: "button"
+        x: 260.0
+        y: 595.0
+        w: 96.0
+        h: 32.0
+        text: "Rename"
+        variant: "secondary"
+      - id: "change_password"
+        kind: "button"
+        x: 364.0
+        y: 595.0
+        w: 170.0
+        h: 32.0
+        text: "Change the password"
+        variant: "secondary"
+      - id: "admin_all"
+        kind: "text"
+        x: 260.0
+        y: 635.0
+        w: 900.0
+        h: 17.0
+        text: "Administrator: every right on every folder."
+        variant: "caption"
+      - id: "no_rule"
+        kind: "text"
+        x: 260.0
+        y: 658.0
+        w: 900.0
+        h: 17.0
+        text: "No right yet."
+        variant: "caption"
+      - id: "delete_2"
+        kind: "icon_button"
+        x: 260.0
+        y: 681.0
+        w: 32.0
+        h: 32.0
+        action: "Delete"
+      - id: "select"
+        kind: "select"
+        x: 260.0
+        y: 721.0
+        w: 240.0
+        h: 32.0
+        items:
+          - "…"
+      - id: "text_field_2"
+        kind: "text_field"
+        x: 260.0
+        y: 761.0
+        w: 360.0
+        h: 32.0
+      - id: "select_2"
+        kind: "select"
+        x: 260.0
+        y: 801.0
+        w: 240.0
+        h: 32.0
+        items:
+          - "…"
+      - id: "no_group_yet"
+        kind: "text"
+        x: 260.0
+        y: 841.0
+        w: 900.0
+        h: 17.0
+        text: "No group yet: create one below."
+        variant: "caption"
+      - id: "effective_none"
+        kind: "text"
+        x: 260.0
+        y: 864.0
+        w: 900.0
+        h: 17.0
+        text: "No access to any folder."
+        variant: "caption"
+      - id: "table_2"
+        kind: "table"
+        x: 260.0
+        y: 887.0
+        w: 900.0
+        h: 150.0
+        items:
+          - "Name"
+          - "Value"
+      - id: "space_count"
+        kind: "text"
+        x: 260.0
+        y: 1045.0
+        w: 900.0
+        h: 17.0
+        text: "{n} list(s) in progress"
+        variant: "caption"
+      - id: "open_space"
+        kind: "button"
+        x: 260.0
+        y: 1068.0
+        w: 140.0
+        h: 32.0
+        text: "Open the folder"
+        variant: "quiet"
+      - id: "text_field_3"
+        kind: "text_field"
+        x: 260.0
+        y: 1108.0
+        w: 360.0
+        h: 32.0
+      - id: "admin_2"
+        kind: "checkbox"
+        x: 260.0
+        y: 1148.0
+        w: 900.0
+        h: 24.0
+        text: "Administrator"
+      - id: "add_account"
+        kind: "button"
+        x: 260.0
+        y: 1178.0
+        w: 223.0
+        h: 32.0
+        text: "Add or change the password"
+        variant: "primary"
+      - id: "groups_help"
+        kind: "text"
+        x: 260.0
+        y: 1218.0
+        w: 900.0
+        h: 17.0
+        text: "A group gives the same rights to all its members. Manage its members here or from each account."
+        variant: "caption"
+      - id: "card_2"
+        kind: "card"
+        x: 244.0
+        y: 1257.0
+        w: 932.0
+        h: 211.0
+      - id: "text_field_4"
+        kind: "text_field"
+        x: 260.0
+        y: 1273.0
+        w: 360.0
+        h: 32.0
+      - id: "rename_2"
+        kind: "button"
+        x: 260.0
+        y: 1313.0
+        w: 96.0
+        h: 32.0
+        text: "Rename"
+        variant: "secondary"
+      - id: "delete_3"
+        kind: "button"
+        x: 364.0
+        y: 1313.0
+        w: 96.0
+        h: 32.0
+        text: "Delete"
+        variant: "quiet"
+      - id: "no_account_2"
+        kind: "text"
+        x: 260.0
+        y: 1353.0
+        w: 900.0
+        h: 17.0
+        text: "No account yet: create one to sign in to the web view."
+        variant: "caption"
+      - id: "text_field_5"
+        kind: "text_field"
+        x: 260.0
+        y: 1376.0
+        w: 360.0
+        h: 32.0
+      - id: "add_group"
+        kind: "button"
+        x: 260.0
+        y: 1416.0
+        w: 110.0
+        h: 32.0
+        text: "Add a group"
+        variant: "secondary"
+  - id: "dialog_delete_account"
+    title: "Dialog: Delete the account {name}"
+    width: 520.0
+    height: 310.0
+    notes: "Dialog window (rusty_ui::dialog)."
+    group: "Dialogs"
+    elements:
+      - id: "dialog"
+        kind: "dialog"
+        x: 0.0
+        y: 0.0
+        w: 520.0
+        h: 310.0
+        text: "Delete the account {name}"
+        items:
+          - "OK"
+      - id: "transfer_none"
+        kind: "text"
+        x: 24.0
+        y: 64.0
+        w: 472.0
+        h: 17.0
+        text: "This account shares no list."
+        variant: "caption"
+      - id: "delete_space"
+        kind: "checkbox"
+        x: 24.0
+        y: 87.0
+        w: 472.0
+        h: 24.0
+        text: "Also delete its personal space ({n} list(s))"
+      - id: "export_first"
+        kind: "button"
+        x: 24.0
+        y: 117.0
+        w: 200.0
+        h: 32.0
+        text: "Export its lists first…"
+        variant: "secondary"
+      - id: "exported"
+        kind: "text"
+        x: 24.0
+        y: 157.0
+        w: 472.0
+        h: 17.0
+        text: "{n} list(s) exported"
+        variant: "caption"
+      - id: "type_word"
+        kind: "text"
+        x: 24.0
+        y: 180.0
+        w: 472.0
+        h: 20.0
+        text: "To confirm, type this word:"
+        variant: "body"
+      - id: "text_field"
+        kind: "text_field"
+        x: 24.0
+        y: 206.0
+        w: 360.0
+        h: 32.0
+  - id: "dialog_settings"
+    title: "Dialog: Settings"
+    width: 520.0
+    height: 428.0
+    notes: "Dialog window (rusty_ui::dialog)."
+    group: "Dialogs"
+    elements:
+      - id: "dialog"
+        kind: "dialog"
+        x: 0.0
+        y: 0.0
+        w: 520.0
+        h: 428.0
+        text: "Settings"
+        items:
+          - "OK"
+      - id: "start_with_pc"
+        kind: "toggle"
+        x: 24.0
+        y: 64.0
+        w: 472.0
+        h: 28.0
+        text: "Start with the computer"
+      - id: "check_updates"
+        kind: "toggle"
+        x: 24.0
+        y: 98.0
+        w: 472.0
+        h: 28.0
+        text: "Check for updates"
+      - id: "update_check_now"
+        kind: "button"
+        x: 24.0
+        y: 132.0
+        w: 96.0
+        h: 32.0
+        variant: "secondary"
+      - id: "about"
+        kind: "heading"
+        x: 24.0
+        y: 172.0
+        w: 472.0
+        h: 28.0
+        text: "About"
+      - id: "table"
+        kind: "table"
+        x: 24.0
+        y: 206.0
+        w: 472.0
+        h: 150.0
+        items:
+          - "Name"
+          - "Value"
