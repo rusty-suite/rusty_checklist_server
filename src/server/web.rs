@@ -147,6 +147,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/edit", post(api_edit))
         .route("/api/image", get(api_image_get).post(api_image_post).layer(axum::extract::DefaultBodyLimit::max(crate::images::MAX_BYTES + 4096)))
         .route("/api/images/clean", post(api_images_clean))
+        .route("/profiles", get(profiles_page).post(profiles_form))
         .route("/api/profiles", get(api_profiles))
         .route("/api/profile", get(api_profile_get).post(api_profile_save))
         .route("/api/profile/rename", post(api_profile_rename))
@@ -358,13 +359,14 @@ fn page_full(st: &AppState, title: &str, user: &str, body: &str, csrf: Option<&s
         String::new()
     } else {
         format!(
-            "<nav><a href=\"/\">{home}</a><a href=\"/f/~\">{mine}</a><a href=\"/f\">{folders}</a><a href=\"/summary\">{summary}</a>{admin}\
+            "<nav><a href=\"/\">{home}</a><a href=\"/f/~\">{mine}</a><a href=\"/f\">{folders}</a><a href=\"/summary\">{summary}</a><a href=\"/profiles\">{profiles}</a>{admin}\
              <form method=\"get\" action=\"/s\" class=\"search\" role=\"search\"><input type=\"search\" name=\"q\" maxlength=\"200\" placeholder=\"{search}\" aria-label=\"{search}\"></form>\
              {bell}<a class=\"account-link\" href=\"/account\" title=\"{account}\">{avatar}<span>{user}</span></a><form method=\"post\" action=\"/logout\" class=\"logout\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><button>{out}</button></form></nav><script src=\"/static/bell.js\" defer></script>",
             home = esc(&t("web.home")),
             mine = esc(&t("web.my_lists")),
             folders = esc(&t("web.folders")),
             summary = esc(&t("web.summary")),
+            profiles = esc(&t("profiles.title")),
             admin = if super::admin::is_admin(st, user) { format!("<a href=\"/admin\">{}</a>", esc(&t("admin.title"))) } else { String::new() },
             search = esc(&t("web.search_placeholder")),
             csrf = esc(csrf.unwrap_or("")),
@@ -1473,6 +1475,10 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
         }
     }
     body.push_str("</div>");
+    // Assistant de rédaction : dans le programme (modèle local) ; pas encore dans le navigateur.
+    if editable {
+        body.push_str(&format!("<p class=\"msg info noprint\">{}</p>", esc(&t("profiles.assistant_needs_program"))));
+    }
     if !tg.mine && a.shared {
         body.push_str(&access_panel(&st, &who, &tg.rel, a.edit_audience, &csrf));
         body.push_str(&history_html(&st, &tg.rel));
@@ -2791,6 +2797,122 @@ struct ProfileForm {
 fn form_session(st: &AppState, headers: &HeaderMap, csrf_given: &str) -> Option<String> {
     let (who, csrf) = session(st, headers)?;
     csrf_ok(&csrf, csrf_given).then_some(who)
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct ProfilesQuery {
+    open: String,
+    err: String,
+}
+
+/// Page web « Mes profils d'écriture » : mêmes actions que dans le programme (sauf copier
+/// vers un poste, qui n'existe pas dans le navigateur). Privée : le compte connecté seulement.
+async fn profiles_page(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ProfilesQuery>) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
+    let t = &st.t;
+    let names = profile_names_of(&st, &who);
+    let open = names.iter().find(|n| **n == q.open).cloned();
+    let hidden = |op: &str| format!("<input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"op\" value=\"{op}\">", esc(&csrf));
+    let mut body = format!("<h1>{}</h1><p class=\"help\">{}</p>", esc(&t("profiles.title")), esc(&t("profiles.help")));
+    if !q.err.is_empty() {
+        let code: String = q.err.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        body.push_str(&format!("<p class=\"msg error\">{}</p>", esc(&t(&format!("profiles.err_{code}")))));
+    }
+    body.push_str("<div class=\"profiles\"><aside><ul class=\"plist\">");
+    for n in &names {
+        let cls = if Some(n) == open.as_ref() { " class=\"on\"" } else { "" };
+        body.push_str(&format!("<li{cls}><a href=\"/profiles?open={}\">{}</a></li>", crate::remote::enc(n), esc(n)));
+    }
+    if names.is_empty() {
+        body.push_str(&format!("<li class=\"empty\">{}</li>", esc(&t("profiles.empty"))));
+    }
+    body.push_str(&format!(
+        "</ul><form method=\"post\" action=\"/profiles\">{h}<input name=\"name\" maxlength=\"60\" required placeholder=\"{ph}\"><button>{go}</button></form></aside><section>",
+        h = hidden("new"),
+        ph = esc(&t("profiles.name")),
+        go = esc(&t("profiles.new")),
+    ));
+    match open {
+        Some(n) => {
+            let text = profile_file(&st, &who, &n).and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+            body.push_str(&format!(
+                "<form method=\"post\" action=\"/profiles\" class=\"pedit\">{h}<input type=\"hidden\" name=\"name\" value=\"{n}\">\
+                 <textarea name=\"text\" rows=\"16\" maxlength=\"20000\" placeholder=\"{ph}\">{text}</textarea><button>{save}</button></form>\
+                 <p class=\"help\">{vars}</p>\
+                 <form method=\"post\" action=\"/profiles\" class=\"inline\">{hr}<input type=\"hidden\" name=\"name\" value=\"{n}\"><input name=\"new\" maxlength=\"60\" required value=\"{n}\"><button>{rename}</button></form>\
+                 <form method=\"post\" action=\"/profiles\" class=\"inline\" onsubmit=\"return confirm(this.dataset.q)\" data-q=\"{q}\">{hd}<input type=\"hidden\" name=\"name\" value=\"{n}\"><button class=\"danger\">{delete}</button></form>",
+                h = hidden("save"),
+                hr = hidden("rename"),
+                hd = hidden("delete"),
+                n = esc(&n),
+                ph = esc(&t("profiles.hint")),
+                text = esc(&text),
+                save = esc(&t("profiles.save")),
+                vars = esc(&t("profiles.vars")),
+                rename = esc(&t("profiles.rename")),
+                q = esc(&t("profiles.delete_confirm")),
+                delete = esc(&t("profiles.delete")),
+            ));
+        }
+        None => body.push_str(&format!("<p class=\"help\">{}</p>", esc(&t("profiles.pick")))),
+    }
+    body.push_str(&format!("</section></div><p class=\"help\">{}</p>", esc(&t("profiles.private"))));
+    Html(page(&st, &t("profiles.title"), &who, &body, Some(&csrf))).into_response()
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct ProfilesForm {
+    op: String,
+    name: String,
+    new: String,
+    text: String,
+    csrf: String,
+}
+
+async fn profiles_form(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<ProfilesForm>) -> Response {
+    let Some(who) = form_session(&st, &headers, &f.csrf) else { return forbidden(&st) };
+    let back = |name: &str, err: &str| Redirect::to(&format!("/profiles?open={}&err={err}", crate::remote::enc(name))).into_response();
+    match f.op.as_str() {
+        "new" => {
+            let Some(name) = crate::profile_names::clean_name(&f.name) else { return back("", "name") };
+            let name = crate::profile_names::unique_name(&name, &profile_names_of(&st, &who));
+            let Some(file) = profile_file(&st, &who, &name) else { return back("", "name") };
+            match std::fs::create_dir_all(profiles_dir(&st, &who)).and_then(|_| crate::document::write_atomic(&file, "")) {
+                Ok(()) => back(&name, ""),
+                Err(_) => back("", "write"),
+            }
+        }
+        "save" => {
+            let Some(file) = profile_file(&st, &who, &f.name) else { return back("", "name") };
+            if f.text.len() > PROFILE_MAX {
+                return back(&f.name, "too_long");
+            }
+            match crate::document::write_atomic(&file, &f.text) {
+                Ok(()) => back(&f.name, ""),
+                Err(_) => back(&f.name, "write"),
+            }
+        }
+        "rename" => {
+            let Some(new) = crate::profile_names::clean_name(&f.new) else { return back(&f.name, "name") };
+            let (Some(from), Some(to)) = (profile_file(&st, &who, &f.name), profile_file(&st, &who, &new)) else { return back(&f.name, "name") };
+            if !f.name.eq_ignore_ascii_case(&new) && profile_names_of(&st, &who).iter().any(|n| n.eq_ignore_ascii_case(&new)) {
+                return back(&f.name, "taken");
+            }
+            match std::fs::rename(from, to) {
+                Ok(()) => back(&new, ""),
+                Err(_) => back(&f.name, "write"),
+            }
+        }
+        "delete" => {
+            if let Some(file) = profile_file(&st, &who, &f.name) {
+                let _ = std::fs::remove_file(file);
+            }
+            back("", "")
+        }
+        _ => back("", "name"),
+    }
 }
 
 async fn api_profiles(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
