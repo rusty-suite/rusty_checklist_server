@@ -666,3 +666,11 @@ help = "These folders are never shown or opened, neither on the web nor in the p
 none = "No hidden folder."
 hide = "Hide"
 show = "Show"
+
+[images]
+field_add = "Add images (one or several, or drop them on the line)"
+remove = "Remove this image"
+admin_title = "Attached images"
+admin_help = "Deletes the images that no list uses any more (also done automatically every night). Images still used are never touched."
+admin_clean = "Clean unused images"
+cleaned = "{n} unused images deleted ({kb} KB freed)"

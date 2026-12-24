@@ -249,3 +249,17 @@ a.button:hover { border-color: var(--rust); }
   .xtree { position: static; }
   .prog-col, .date-col, table.files td:nth-child(4), table.files td:nth-child(5) { display: none; }
 }
+
+/* Images jointes : galerie (lignes d'images) et champ « images à joindre ». */
+.gallery, .imgs { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0 10px; }
+.gallery figure, .imgs figure { position: relative; margin: 0; width: 132px; }
+.gallery img, .imgs img { display: block; width: 132px; height: 99px; object-fit: contain; background: var(--border); border-radius: 6px; }
+.gallery figcaption, .imgs figcaption { font-size: 12px; color: var(--muted); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
+.imgs { flex: 1 1 auto; margin: 0; }
+.imgs.icons figure { width: auto; } .imgs.icons img { display: none; } .imgs.icons figcaption { text-align: left; font-size: 13px; color: var(--text); }
+.imgs.icons figcaption::before { content: "🖼 "; }
+.img-rm { position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; border: 0; border-radius: 5px; background: rgba(0,0,0,.6); color: #fff; cursor: pointer; display: none; }
+.imgs figure:hover .img-rm { display: block; }
+.item.drop-target { outline: 2px dashed var(--teal); outline-offset: 2px; }
+.upimg input { display: none; }
+@media print { .noprint, .img-rm, .upimg { display: none !important; } }

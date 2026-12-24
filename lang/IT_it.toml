@@ -666,3 +666,11 @@ help = "Queste cartelle non vengono mai mostrate né aperte, né sul web né nel
 none = "Nessuna cartella nascosta."
 hide = "Nascondi"
 show = "Mostra"
+
+[images]
+field_add = "Aggiungi immagini (una o più, o trascinale sulla riga)"
+remove = "Rimuovi questa immagine"
+admin_title = "Immagini allegate"
+admin_help = "Elimina le immagini che nessuna lista usa più (fatto anche automaticamente ogni notte). Le immagini ancora usate non vengono mai toccate."
+admin_clean = "Pulisci le immagini inutilizzate"
+cleaned = "{n} immagini inutilizzate eliminate ({kb} KB liberati)"
