@@ -5,6 +5,14 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+### Ajouté
+- Images jointes aux listes : rangées dans le dossier caché `.images` à côté des listes (un fichier par contenu), envoyées par le programme ou la page web (PNG, JPEG, GIF, WebP ; SVG refusé ; 10 Mo au plus) et servies avec les droits de la liste.
+- Page web : galeries d'images et champ « images à joindre » (choisir ou déposer une ou plusieurs images, retirer), masqués à l'impression s'ils sont marqués `<!-- noprint -->`.
+- Nettoyage des images qu'aucune liste n'utilise plus : bouton dans l'administration et automatiquement chaque nuit.
+
+### Modifié
+- Bibliothèque commune mise à jour (format des images, lecture des nouveaux types de champ).
+
 ## [0.16.1] - 2026-12-14
 
 ### Modifié
