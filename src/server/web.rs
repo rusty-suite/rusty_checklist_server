@@ -147,6 +147,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/edit", post(api_edit))
         .route("/api/image", get(api_image_get).post(api_image_post).layer(axum::extract::DefaultBodyLimit::max(crate::images::MAX_BYTES + 4096)))
         .route("/api/images/clean", post(api_images_clean))
+        .route("/api/profiles", get(api_profiles))
+        .route("/api/profile", get(api_profile_get).post(api_profile_save))
+        .route("/api/profile/rename", post(api_profile_rename))
+        .route("/api/profile/delete", post(api_profile_delete))
         .route("/api/mkdir", post(api_mkdir))
         .route("/api/mklist", post(api_mklist))
         .route("/api/use", post(api_use))
@@ -2745,6 +2749,96 @@ pub fn clean_all_images(st: &AppState) -> super::images::Cleaned {
         log::info!("Images plus utilisées supprimées : {} ({} Ko)", total.files, total.bytes / 1024);
     }
     total
+}
+
+// ─── Profils d'écriture de l'assistant (privés : seul le compte connecté y accède) ───
+
+/// Taille maximale d'un profil (texte).
+const PROFILE_MAX: usize = 20_000;
+
+/// Dossier des profils du compte : dans son espace personnel, caché (`.profiles`, jamais
+/// listé ni ouvert par l'explorateur ni par un autre compte).
+fn profiles_dir(st: &AppState, who: &str) -> std::path::PathBuf {
+    st.personal_root.join(format!("u_{}", who.to_lowercase())).join(".profiles")
+}
+
+fn profile_file(st: &AppState, who: &str, name: &str) -> Option<std::path::PathBuf> {
+    crate::profile_names::clean_name(name).filter(|n| n == name).map(|n| profiles_dir(st, who).join(format!("{n}.md")))
+}
+
+fn profile_names_of(st: &AppState, who: &str) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(profiles_dir(st, who))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("md")))
+        .filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().to_string()))
+        .collect();
+    out.sort_by_key(|n| n.to_lowercase());
+    out
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct ProfileForm {
+    name: String,
+    text: String,
+    new: String,
+    csrf: String,
+}
+
+/// Session et jeton CSRF d'un envoi de formulaire ; `None` : refusé.
+fn form_session(st: &AppState, headers: &HeaderMap, csrf_given: &str) -> Option<String> {
+    let (who, csrf) = session(st, headers)?;
+    csrf_ok(&csrf, csrf_given).then_some(who)
+}
+
+async fn api_profiles(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    Json(serde_json::json!({ "names": profile_names_of(&st, &who) })).into_response()
+}
+
+async fn api_profile_get(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ProfileForm>) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let Some(file) = profile_file(&st, &who, &q.name) else { return StatusCode::BAD_REQUEST.into_response() };
+    match std::fs::read_to_string(file) {
+        Ok(text) => Json(serde_json::json!({ "name": q.name, "text": text })).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn api_profile_save(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<ProfileForm>) -> Response {
+    let Some(who) = form_session(&st, &headers, &f.csrf) else { return StatusCode::FORBIDDEN.into_response() };
+    let Some(file) = profile_file(&st, &who, &f.name) else { return StatusCode::BAD_REQUEST.into_response() };
+    if f.text.len() > PROFILE_MAX {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let written = std::fs::create_dir_all(profiles_dir(&st, &who)).and_then(|_| crate::document::write_atomic(&file, &f.text));
+    match written {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn api_profile_rename(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<ProfileForm>) -> Response {
+    let Some(who) = form_session(&st, &headers, &f.csrf) else { return StatusCode::FORBIDDEN.into_response() };
+    let (Some(from), Some(to)) = (profile_file(&st, &who, &f.name), profile_file(&st, &who, &f.new)) else { return StatusCode::BAD_REQUEST.into_response() };
+    if !f.name.eq_ignore_ascii_case(&f.new) && profile_names_of(&st, &who).iter().any(|n| n.eq_ignore_ascii_case(&f.new)) {
+        return StatusCode::CONFLICT.into_response();
+    }
+    match std::fs::rename(from, to) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn api_profile_delete(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<ProfileForm>) -> Response {
+    let Some(who) = form_session(&st, &headers, &f.csrf) else { return StatusCode::FORBIDDEN.into_response() };
+    let Some(file) = profile_file(&st, &who, &f.name) else { return StatusCode::BAD_REQUEST.into_response() };
+    match std::fs::remove_file(file) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Événements en direct (Server-Sent Events) d'une liste : modifications faites par les autres.

@@ -61,3 +61,7 @@ codegen-units = 1
 # Tests de la vue web : requêtes envoyées directement au routeur.
 tower = { version = "0.5", features = ["util"] }
 
+# DÉVELOPPEMENT : bibliothèque commune lue dans le clone voisin (profils d'écriture) ;
+# remplacé par la révision publiée avant la release.
+[patch."https://github.com/rusty-suite/rusty_checklist"]
+checklist_core = { path = "../rusty_checklist/crates/checklist_core" }
