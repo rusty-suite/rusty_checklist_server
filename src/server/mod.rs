@@ -25,6 +25,7 @@ pub mod backup;
 pub mod copies;
 pub mod discovery;
 pub mod history;
+pub mod images;
 pub mod offboard;
 pub mod reconcile;
 pub mod repair;
@@ -287,6 +288,18 @@ impl Server {
                                 activity::Activity::maintain(&activity::Activity::dir_of(&dir), &settings.server.activity);
                             })
                             .await;
+                        }
+                    });
+                    // Images plus utilisées par aucune liste : supprimées chaque nuit (premier
+                    // passage 10 min après le démarrage, puis toutes les 24 h).
+                    let images_state = state.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+                        let mut tick = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+                        loop {
+                            tick.tick().await;
+                            let st = images_state.clone();
+                            let _ = tokio::task::spawn_blocking(move || web::clean_all_images(&st)).await;
                         }
                     });
                     // Comptes changés par un autre processus (fenêtre / service) : relus.

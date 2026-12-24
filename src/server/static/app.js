@@ -460,6 +460,69 @@
         enqueue({ line: line, state: next, expect_state: b.state });
       });
     });
+    // Champ « images à joindre » : envoi des images choisies (ou déposées sur la ligne),
+    // retrait d'une image ; la valeur (images en Markdown) est enregistrée comme une note.
+    function imageMarkdown(figs) {
+      return figs.map(function (f) {
+        var alt = (f.getAttribute("data-alt") || "").replace(/[\[\]\r\n]/g, " ").trim();
+        return "![" + alt + "](" + f.getAttribute("data-src") + ")";
+      }).join(" ");
+    }
+    function figureFor(src, alt) {
+      var url = "/api/image?path=" + encodeURIComponent(path) + "&src=" + encodeURIComponent(src);
+      var fig = document.createElement("figure");
+      fig.setAttribute("data-src", src);
+      fig.setAttribute("data-alt", alt);
+      var a = document.createElement("a"); a.href = url; a.target = "_blank"; a.rel = "noopener";
+      var img = document.createElement("img"); img.src = url; img.alt = alt; img.loading = "lazy";
+      a.appendChild(img); fig.appendChild(a);
+      var cap = document.createElement("figcaption"); cap.textContent = alt || src.split("/").pop();
+      fig.appendChild(cap);
+      var rm = document.createElement("button"); rm.type = "button"; rm.className = "img-rm"; rm.textContent = "×";
+      fig.appendChild(rm);
+      return fig;
+    }
+    function syncImages(item) {
+      var input = item.querySelector(".note");
+      input.value = imageMarkdown(Array.prototype.slice.call(item.querySelectorAll(".imgs figure")));
+      noteOp(item.getAttribute("data-line"), input);
+    }
+    function uploadImages(item, files) {
+      var box = item.querySelector(".imgs");
+      if (!box) return;
+      saveState("saving");
+      Array.prototype.reduce.call(files, function (chain, file) {
+        return chain.then(function () {
+          return fetch("/api/image?path=" + encodeURIComponent(path), { method: "POST", credentials: "same-origin", headers: { "X-CSRF": csrf }, body: file })
+            .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+            .then(function (j) {
+              if (!box.querySelector('figure[data-src="' + j.src + '"]')) {
+                box.appendChild(figureFor(j.src, (file.name || "").replace(/\.[^.]+$/, "")));
+              }
+            });
+        });
+      }, Promise.resolve()).then(function () { syncImages(item); }, function () { saveState("unsaved"); syncImages(item); });
+    }
+    document.querySelectorAll(".item .imgs").forEach(function (box) {
+      var item = box.closest(".item");
+      var picker = item.querySelector(".upimg input");
+      if (picker) picker.addEventListener("change", function () { if (picker.files.length) uploadImages(item, picker.files); picker.value = ""; });
+      box.addEventListener("click", function (e) {
+        var rm = e.target.closest(".img-rm");
+        if (!rm) return;
+        e.preventDefault();
+        rm.closest("figure").remove();
+        syncImages(item);
+      });
+      item.addEventListener("dragover", function (e) { e.preventDefault(); item.classList.add("drop-target"); });
+      item.addEventListener("dragleave", function () { item.classList.remove("drop-target"); });
+      item.addEventListener("drop", function (e) {
+        e.preventDefault();
+        item.classList.remove("drop-target");
+        var files = Array.prototype.filter.call(e.dataTransfer.files || [], function (f) { return /^image\/(png|jpeg|gif|webp)$/.test(f.type); });
+        if (files.length) uploadImages(item, files);
+      });
+    });
     document.querySelectorAll(".item .note").forEach(function (input) {
       var line = input.closest(".item").getAttribute("data-line");
       input.addEventListener("input", function () {

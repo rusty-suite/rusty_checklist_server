@@ -219,6 +219,47 @@ async fn list_is_escaped_and_rights_are_enforced() {
 }
 
 #[tokio::test]
+async fn images_follow_list_rights_and_only_safe_formats_are_stored() {
+    let f = fixture("images");
+    let (cookie, csrf) = login(&f.app, "alice").await;
+    let png = b"\x89PNG\r\n\x1a\nimage-de-test".to_vec();
+    let post = |body: Vec<u8>, csrf: Option<&str>, cookie: &str| {
+        let mut b = Request::post("/api/image?path=Clients/audit.md").header(header::COOKIE, cookie);
+        if let Some(c) = csrf {
+            b = b.header("x-csrf", c);
+        }
+        b.body(Body::from(body)).unwrap()
+    };
+    assert_eq!(call(&f.app, post(png.clone(), None, &cookie)).await.0, StatusCode::FORBIDDEN, "sans jeton CSRF");
+    let (status, _, json) = call(&f.app, post(png.clone(), Some(&csrf), &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let src = json.split("\"src\":\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    assert!(src.starts_with(".images/") && f.root.join("Clients").join(&src).is_file());
+    assert_eq!(call(&f.app, post(b"<svg onload=alert(1)>".to_vec(), Some(&csrf), &cookie)).await.0, StatusCode::UNSUPPORTED_MEDIA_TYPE, "SVG refusé");
+    // Relue avec les droits de la liste, type sûr, jamais un autre chemin.
+    let url = format!("/api/image?path=Clients/audit.md&src={}", src.replace('/', "%2F"));
+    let (status, headers, _) = call(&f.app, get(&url, &cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "image/png");
+    assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(call(&f.app, get("/api/image?path=Clients/audit.md&src=..%2Fvisite.md", &cookie)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&f.app, get("/api/image?path=Interne/secret.md&src=.images%2Fx.png", &cookie)).await.0, StatusCode::FORBIDDEN, "dossier sans droit");
+    // Lecture seule : peut voir, pas envoyer.
+    let (rc, rcsrf) = login(&f.app, "lecteur").await;
+    assert_eq!(call(&f.app, get(&url, &rc)).await.0, StatusCode::OK);
+    assert_eq!(call(&f.app, post(png, Some(&rcsrf), &rc)).await.0, StatusCode::FORBIDDEN);
+    // Une ligne d'images s'affiche en galerie dans la page.
+    let text = std::fs::read_to_string(f.root.join("Clients/audit.md")).unwrap();
+    std::fs::write(f.root.join("Clients/audit.md"), format!("{text}![Tableau]({src})\n")).unwrap();
+    let (_, _, page) = call(&f.app, get("/l/Clients/audit.md", &cookie)).await;
+    assert!(page.contains("class=\"gallery\"") && page.contains("Tableau"), "galerie dans la page");
+    // Plus utilisée par aucune liste : retirée au nettoyage.
+    std::fs::write(f.root.join("Clients/audit.md"), text).unwrap();
+    assert_eq!(super::web::clean_all_images(&f.state).files, 1);
+    let _ = std::fs::remove_dir_all(&f.root);
+}
+
+#[tokio::test]
 async fn edits_need_csrf_and_fill_right() {
     let f = fixture("edit");
     let (cookie, csrf) = login(&f.app, "alice").await;

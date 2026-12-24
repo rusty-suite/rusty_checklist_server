@@ -666,3 +666,11 @@ help = "Ces dossiers ne sont jamais montrés ni ouverts, ni sur le web ni dans l
 none = "Aucun dossier caché."
 hide = "Cacher"
 show = "Montrer"
+
+[images]
+field_add = "Ajouter des images (une ou plusieurs, ou les déposer sur la ligne)"
+remove = "Retirer cette image"
+admin_title = "Images jointes"
+admin_help = "Supprime les images qu'aucune liste n'utilise plus (fait aussi automatiquement chaque nuit). Les images encore utilisées ne sont jamais touchées."
+admin_clean = "Nettoyer les images inutilisées"
+cleaned = "{n} images inutilisées supprimées ({kb} Ko libérés)"

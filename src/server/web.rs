@@ -145,6 +145,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/template", post(api_template))
         .route("/summary", get(summary))
         .route("/api/edit", post(api_edit))
+        .route("/api/image", get(api_image_get).post(api_image_post).layer(axum::extract::DefaultBodyLimit::max(crate::images::MAX_BYTES + 4096)))
+        .route("/api/images/clean", post(api_images_clean))
         .route("/api/mkdir", post(api_mkdir))
         .route("/api/mklist", post(api_mklist))
         .route("/api/use", post(api_use))
@@ -1426,7 +1428,11 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
                 };
                 // Champ date, mot de passe : boutons à droite de la valeur (voir app.js).
                 let input = if it.kind == ItemKind::Field { it.input } else { FieldInput::Text };
-                let tools = field_tools(input, editable, &**t);
+                let mut tools = field_tools(input, editable, &**t);
+                if let FieldInput::Images { icons, .. } = input {
+                    let figs: String = crate::images::of_field(&it.note).iter().map(|im| image_figure(&url, im, editable, &**t)).collect();
+                    tools = format!("<div class=\"imgs{}\">{figs}</div>{tools}", if icons { " icons" } else { "" });
+                }
                 let control = if it.kind == ItemKind::Field {
                     String::new()
                 } else {
@@ -1437,8 +1443,13 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
                      <input class=\"note\"{ty} value=\"{note}\" maxlength=\"2000\" placeholder=\"{ph}\"{ro}>{tools}</div>",
                     s = state_name(state),
                     label = esc(&it.label),
-                    // Mot de passe : masqué (affiché pendant la saisie, voir app.js).
-                    ty = if matches!(input, FieldInput::Password { .. }) { " type=\"password\" data-pw=\"1\" autocomplete=\"off\"" } else { "" },
+                    // Mot de passe : masqué (affiché pendant la saisie, voir app.js). Images : la
+                    // valeur reste dans un champ caché, les vignettes sont montrées à part.
+                    ty = match input {
+                        FieldInput::Password { .. } => " type=\"password\" data-pw=\"1\" autocomplete=\"off\"",
+                        FieldInput::Images { .. } => " type=\"hidden\"",
+                        _ => "",
+                    },
                     note = esc(&it.note),
                     ph = esc(&t(if it.kind == ItemKind::Field { "list.field_hint" } else { "list.note_hint" })),
                     // Mot de passe verrouillé : conservé, plus modifiable ici.
@@ -1450,6 +1461,10 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
             LineKind::Text => body.push_str(&format!("<p>{}</p>", esc(line.raw.trim()))),
             LineKind::TableRow | LineKind::Code => body.push_str(&format!("<pre>{}</pre>", esc(&line.raw))),
             LineKind::Rule => body.push_str("<hr>"),
+            LineKind::Images { images, noprint, .. } => {
+                let figs: String = images.iter().map(|im| image_figure(&url, im, false, &**t)).collect();
+                body.push_str(&format!("<div class=\"gallery{}\">{figs}</div>", if *noprint { " noprint" } else { "" }));
+            }
             LineKind::Blank => {}
         }
     }
@@ -1469,10 +1484,17 @@ fn field_tools(input: FieldInput, editable: bool, t: &dyn Fn(&str) -> String) ->
     const CAL: &str = "<svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M16 3v4M8 3v4M3 10h18\"/></svg>";
     const GEN: &str = "<svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><path d=\"M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5\"/></svg>";
     const COPY: &str = "<svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"8\" y=\"8\" width=\"13\" height=\"13\" rx=\"2\"/><path d=\"M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3\"/></svg>";
+    const IMG: &str = "<svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/><circle cx=\"9\" cy=\"10\" r=\"2\"/><path d=\"M21 17l-5-5-9 8\"/></svg>";
     const LOCK: &str = "<svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"4\" y=\"11\" width=\"16\" height=\"10\" rx=\"2\"/><path d=\"M8 11V7a4 4 0 0 1 8 0v4\"/></svg>";
     let dis = if editable { "" } else { " disabled" };
     match input {
         FieldInput::Text => String::new(),
+        // Images : choisir une ou plusieurs images (envoi et mise à jour dans app.js).
+        FieldInput::Images { .. } => format!(
+            "<label class=\"ftool upimg\" title=\"{tip}\"{dis}>{IMG}<input type=\"file\" accept=\"image/png,image/jpeg,image/gif,image/webp\" multiple hidden{dis}></label>",
+            tip = esc(&t("images.field_add")),
+            dis = if editable { "" } else { " disabled" }
+        ),
         FieldInput::Date => format!(
             "<button type=\"button\" class=\"ftool cal\" title=\"{tip}\"{dis}>{CAL}</button><input type=\"date\" class=\"cal-pick\" tabindex=\"-1\" aria-hidden=\"true\">",
             tip = esc(&t("field.calendar"))
@@ -1490,6 +1512,21 @@ fn field_tools(input: FieldInput, editable: bool, t: &dyn Fn(&str) -> String) ->
             )
         }
     }
+}
+
+/// Vignette d'une image d'une liste (`url` : adresse de la liste) ; `removable` : bouton
+/// « × » (champ d'images, liste modifiable).
+fn image_figure(url: &str, im: &crate::images::ImageRef, removable: bool, t: &dyn Fn(&str) -> String) -> String {
+    let caption = if im.alt.trim().is_empty() { im.src.rsplit('/').next().unwrap_or(&im.src).to_string() } else { im.alt.trim().to_string() };
+    let src = format!("/api/image?path={}&src={}", crate::remote::enc(url), crate::remote::enc(&im.src));
+    let rm = if removable { format!("<button type=\"button\" class=\"img-rm\" title=\"{}\">×</button>", esc(&t("images.remove"))) } else { String::new() };
+    format!(
+        "<figure data-src=\"{s}\" data-alt=\"{a}\"><a href=\"{u}\" target=\"_blank\" rel=\"noopener\"><img src=\"{u}\" alt=\"{a}\" loading=\"lazy\"></a><figcaption>{c}</figcaption>{rm}</figure>",
+        s = esc(&im.src),
+        a = esc(&im.alt),
+        u = esc(&src),
+        c = esc(&caption)
+    )
 }
 
 // ─── Importer, exporter ───────────────────────────────────────────────────────
@@ -2638,6 +2675,78 @@ async fn api_list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query
     Json(crate::protocol::ListData { path: url, text, version, shared: a.shared, mine: tg.mine, fill: a.fill, copy: a.copy, name, edit_template: a.edit_template }).into_response()
 }
 
+#[derive(serde::Deserialize)]
+struct ImageQuery {
+    path: String,
+    #[serde(default)]
+    src: String,
+}
+
+/// Image d'une liste (mêmes droits que la liste) : `?path=<liste>&src=.images/<nom>`.
+async fn api_image_get(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ImageQuery>) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let Some(tg) = target(&st, &who, &q.path) else { return StatusCode::FORBIDDEN.into_response() };
+    if !access(&st, &who, &tg).view {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(file) = tg.store.resolve(&tg.rel) else { return StatusCode::NOT_FOUND.into_response() };
+    let Some((data, mime)) = super::images::load(&file, &q.src) else { return StatusCode::NOT_FOUND.into_response() };
+    let mut res = data.into_response();
+    let h = res.headers_mut();
+    h.insert("content-type", HeaderValue::from_static(mime));
+    // Nom = empreinte du contenu : une image ne change jamais sous le même nom.
+    h.insert("cache-control", HeaderValue::from_static("private, max-age=31536000, immutable"));
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    h.insert("content-security-policy", HeaderValue::from_static("default-src 'none'; img-src 'self'"));
+    res
+}
+
+/// Envoi d'une image pour la liste `?path=` (corps : les octets de l'image). Il faut pouvoir
+/// remplir la liste ou en modifier le modèle. Réponse : `{"src": ".images/<nom>"}`.
+async fn api_image_post(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ImageQuery>, body: axum::body::Bytes) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let given = headers.get("x-csrf").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !csrf_ok(&csrf, given) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(tg) = target(&st, &who, &q.path) else { return StatusCode::FORBIDDEN.into_response() };
+    let a = access(&st, &who, &tg);
+    if !(a.fill || a.edit_template) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(file) = tg.store.resolve(&tg.rel).filter(|p| p.is_file()) else { return StatusCode::NOT_FOUND.into_response() };
+    match super::images::store(&file, &body) {
+        Ok(src) => Json(serde_json::json!({ "src": src })).into_response(),
+        Err("too_big") => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err("format") => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "PNG, JPEG, GIF, WebP").into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Nettoyage des images plus utilisées, dans tous les dossiers (administrateurs).
+async fn api_images_clean(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let given = headers.get("x-csrf").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !csrf_ok(&csrf, given) || !super::admin::is_admin(&st, &who) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let st2 = st.clone();
+    let done = tokio::task::spawn_blocking(move || clean_all_images(&st2)).await.unwrap_or_default();
+    Json(done).into_response()
+}
+
+/// Nettoie les dossiers d'images de tous les dossiers partagés et des espaces des comptes.
+pub fn clean_all_images(st: &AppState) -> super::images::Cleaned {
+    let mut total = super::images::Cleaned::default();
+    for root in st.store.roots().into_iter().chain(std::iter::once(st.personal_root.clone())) {
+        total += super::images::clean_tree(&root);
+    }
+    if total.files > 0 {
+        log::info!("Images plus utilisées supprimées : {} ({} Ko)", total.files, total.bytes / 1024);
+    }
+    total
+}
+
 /// Événements en direct (Server-Sent Events) d'une liste : modifications faites par les autres.
 async fn events(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<EventsQuery>) -> Response {
     let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
@@ -2789,12 +2898,21 @@ impl AdminForm {
 struct AdminQuery {
     ok: String,
     err: String,
+    /// Nettoyage des images : fichiers supprimés, place libérée (Ko).
+    n: u64,
+    kb: u64,
 }
 
 async fn admin_form(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Form(f): Form<AdminForm>) -> Response {
     let Some((who, csrf)) = session(&st, &headers) else { return to_login() };
     if !csrf_ok(&csrf, &f.csrf) || !super::admin::is_admin(&st, &who) {
         return forbidden(&st);
+    }
+    // Nettoyage des images plus utilisées (toutes les listes du serveur).
+    if f.op == "clean_images" {
+        let st2 = st.clone();
+        let done = tokio::task::spawn_blocking(move || clean_all_images(&st2)).await.unwrap_or_default();
+        return Redirect::to(&format!("/admin?ok=images&n={}&kb={}", done.files, done.bytes / 1024)).into_response();
     }
     let add = f.op == "add_rights";
     let Some(mut op) = f.op() else { return Redirect::to("/admin?err=unknown").into_response() };
@@ -2874,6 +2992,9 @@ async fn admin_page(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
         let code = q.err.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>();
         let text = if code == "password" { t("admin.err_password").replace("{n}", &view.min_password.to_string()) } else { t(&format!("admin.err_{code}")) };
         body.push_str(&format!("<p class=\"msg error\">{}</p>", esc(&text)));
+    } else if q.ok == "images" {
+        let text = t("images.cleaned").replace("{n}", &q.n.to_string()).replace("{kb}", &q.kb.to_string());
+        body.push_str(&format!("<p class=\"msg\">{}</p>", esc(&text)));
     } else if !q.ok.is_empty() {
         body.push_str(&format!("<p class=\"msg\">{}</p>", esc(&t("admin.saved"))));
     }
@@ -2975,6 +3096,14 @@ async fn admin_page(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
         opts = folder_options(""),
         ph = esc(&t("admin.folder_name")),
         create = esc(&t("admin.create_folder")),
+    ));
+    // Images jointes : supprimer celles qu'aucune liste n'utilise plus (aussi fait chaque nuit).
+    body.push_str(&format!(
+        "<section><h2>{title}</h2><p class=\"help\">{help}</p><form method=\"post\" action=\"/admin\">{h}<button type=\"submit\">{go}</button></form></section>",
+        title = esc(&t("images.admin_title")),
+        help = esc(&t("images.admin_help")),
+        h = hidden("clean_images"),
+        go = esc(&t("images.admin_clean")),
     ));
     Html(page(&st, &t("admin.title"), &who, &body, Some(&csrf))).into_response()
 }
