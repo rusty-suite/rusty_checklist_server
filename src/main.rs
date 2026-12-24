@@ -27,6 +27,7 @@ pub use checklist_core::images;
 pub use checklist_core::fsio as document;
 pub use checklist_core::markdown;
 pub use checklist_core::model;
+pub use checklist_core::profile_names;
 pub use checklist_core::protocol;
 pub use checklist_core::search;
 pub use checklist_core::stats;

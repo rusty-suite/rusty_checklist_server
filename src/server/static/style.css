@@ -263,3 +263,11 @@ a.button:hover { border-color: var(--rust); }
 .item.drop-target { outline: 2px dashed var(--teal); outline-offset: 2px; }
 .upimg input { display: none; }
 @media print { .noprint, .img-rm, .upimg { display: none !important; } }
+
+/* Profils d'écriture (page web). */
+.profiles { display: flex; gap: 20px; align-items: flex-start; }
+.profiles aside { flex: 0 0 260px; } .profiles section { flex: 1 1 auto; min-width: 0; }
+.plist { list-style: none; padding: 0; margin: 0 0 12px; } .plist li { padding: 4px 8px; border-radius: 6px; } .plist li.on { background: var(--border); }
+.pedit textarea { width: 100%; box-sizing: border-box; font: inherit; }
+form.inline { display: inline-flex; gap: 6px; margin: 6px 8px 0 0; }
+.msg.info { color: var(--muted); }
