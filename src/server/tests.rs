@@ -260,6 +260,33 @@ async fn images_follow_list_rights_and_only_safe_formats_are_stored() {
 }
 
 #[tokio::test]
+async fn writing_profiles_are_private_to_each_account() {
+    let f = fixture("profils");
+    let (alice, acsrf) = login(&f.app, "alice").await;
+    let save = |cookie: &str, body: String| form("/api/profile", cookie, &body);
+    assert_eq!(call(&f.app, save(&alice, "name=Visite&text=Phrases+courtes&csrf=faux".into())).await.0, StatusCode::FORBIDDEN, "jeton CSRF");
+    assert_eq!(call(&f.app, save(&alice, format!("name=Visite&text=Phrases+courtes&csrf={acsrf}"))).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(call(&f.app, save(&alice, format!("name=..%2Fevasion&text=x&csrf={acsrf}"))).await.0, StatusCode::BAD_REQUEST, "nom dangereux");
+    let (_, _, list) = call(&f.app, get("/api/profiles", &alice)).await;
+    assert!(list.contains("Visite"), "{list}");
+    let (_, _, one) = call(&f.app, get("/api/profile?name=Visite", &alice)).await;
+    assert!(one.contains("Phrases courtes"), "{one}");
+    // Un autre compte ne voit rien et ne peut rien lire.
+    let (bob, _) = login(&f.app, "bob").await;
+    let (_, _, other) = call(&f.app, get("/api/profiles", &bob)).await;
+    assert!(!other.contains("Visite"), "{other}");
+    assert_eq!(call(&f.app, get("/api/profile?name=Visite", &bob)).await.0, StatusCode::NOT_FOUND);
+    // Renommer : nom pris refusé ; supprimer.
+    call(&f.app, save(&alice, format!("name=Audit&text=x&csrf={acsrf}"))).await;
+    assert_eq!(call(&f.app, form("/api/profile/rename", &alice, &format!("name=Audit&new=visite&csrf={acsrf}"))).await.0, StatusCode::CONFLICT);
+    assert_eq!(call(&f.app, form("/api/profile/rename", &alice, &format!("name=Audit&new=Audits&csrf={acsrf}"))).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(call(&f.app, form("/api/profile/delete", &alice, &format!("name=Audits&csrf={acsrf}"))).await.0, StatusCode::NO_CONTENT);
+    let (_, _, list) = call(&f.app, get("/api/profiles", &alice)).await;
+    assert!(!list.contains("Audits"), "{list}");
+    let _ = std::fs::remove_dir_all(&f.root);
+}
+
+#[tokio::test]
 async fn edits_need_csrf_and_fill_right() {
     let f = fixture("edit");
     let (cookie, csrf) = login(&f.app, "alice").await;

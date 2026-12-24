@@ -810,8 +810,8 @@ dependencies = [
 
 [[package]]
 name = "checklist_core"
-version = "0.26.4"
-source = "git+https://github.com/rusty-suite/rusty_checklist?rev=d5be609e147c0a62c810af8c854b84eb36f55fcb#d5be609e147c0a62c810af8c854b84eb36f55fcb"
+version = "0.27.0"
+source = "git+https://github.com/rusty-suite/rusty_checklist?rev=7b97b704fd9b5e4067423774df62944b34edb8df#7b97b704fd9b5e4067423774df62944b34edb8df"
 dependencies = [
  "percent-encoding",
  "rustls",
@@ -3403,7 +3403,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty_checklist_server"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "argon2",
  "axum",

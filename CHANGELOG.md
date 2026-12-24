@@ -5,6 +5,16 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.18.0] - 2026-12-24
+
+### Ajouté
+- Profils d'écriture de l'assistant rangés dans le compte : privés (aucun autre compte, administrateur compris, n'y accède), lus et modifiés par le programme (liste, lecture, enregistrement, renommage, suppression).
+- Page web « Mes profils d'écriture » : créer, modifier, renommer et supprimer ses profils.
+- Mention de l'assistant de rédaction sur les listes modifiables : il fonctionne dans le programme (modèle local).
+
+### Modifié
+- Bibliothèque commune mise à jour (règles des noms de profils).
+
 ## [0.17.0] - 2026-12-24
 
 ### Ajouté
