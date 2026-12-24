@@ -151,6 +151,11 @@ impl Store {
         }
     }
 
+    /// Dossiers réels montés (nettoyage des images).
+    pub fn roots(&self) -> Vec<PathBuf> {
+        self.mounts.iter().map(|(_, p)| p.clone()).collect()
+    }
+
     /// Dossier réel du montage à la racine (utilisé par les tests pour nettoyer).
     #[cfg(test)]
     pub fn root(&self) -> &std::path::Path {

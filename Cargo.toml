@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Bibliothèque commune avec le client (dépôt rusty_checklist, crates/checklist_core), révision épinglée
-checklist_core = { git = "https://github.com/rusty-suite/rusty_checklist", rev = "849196bf9bc60f27833c724be8778615dbdd911a" }
+checklist_core = { git = "https://github.com/rusty-suite/rusty_checklist", rev = "d5be609e147c0a62c810af8c854b84eb36f55fcb" }
 eframe = { version = "0.31", features = ["default"] }
 egui = "0.31"
 # Charte Rusty Suite : thème, composants, logo, langues, mise à jour (version épinglée)
@@ -60,3 +60,4 @@ codegen-units = 1
 [dev-dependencies]
 # Tests de la vue web : requêtes envoyées directement au routeur.
 tower = { version = "0.5", features = ["util"] }
+

@@ -23,6 +23,7 @@ mod ui;
 // `remote` (connexion du client, utilisée par les tests de bout en bout du serveur).
 pub use checklist_core::connection as remote;
 pub use checklist_core::export;
+pub use checklist_core::images;
 pub use checklist_core::fsio as document;
 pub use checklist_core::markdown;
 pub use checklist_core::model;

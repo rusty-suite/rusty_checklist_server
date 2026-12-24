@@ -666,3 +666,11 @@ help = "Diese Ordner werden nie angezeigt oder geöffnet, weder im Web noch im P
 none = "Kein versteckter Ordner."
 hide = "Verstecken"
 show = "Anzeigen"
+
+[images]
+field_add = "Bilder hinzufügen (eines oder mehrere, oder auf die Zeile ziehen)"
+remove = "Dieses Bild entfernen"
+admin_title = "Angehängte Bilder"
+admin_help = "Löscht die Bilder, die keine Liste mehr verwendet (geschieht auch jede Nacht automatisch). Noch verwendete Bilder werden nie berührt."
+admin_clean = "Unbenutzte Bilder bereinigen"
+cleaned = "{n} unbenutzte Bilder gelöscht ({kb} KB freigegeben)"
