@@ -21,6 +21,7 @@ pub mod account;
 pub mod activity;
 pub mod accounts;
 pub mod admin;
+pub mod assistant;
 pub mod backup;
 pub mod copies;
 pub mod discovery;

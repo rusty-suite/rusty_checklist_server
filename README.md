@@ -66,6 +66,21 @@ et pour le client lourd :
   contenu stricte (aucun script en ligne), texte toujours échappé, chemins vérifiés (pas de
   sortie du dossier, pas de liens symboliques), blocage après des essais de connexion ratés.
 
+## Assistant de rédaction sur la page web
+
+Le programme Rusty Checklist rédige avec son propre modèle local ; la page web peut aussi
+proposer l'assistant, exécuté par le serveur :
+
+- **Droit** « Assistant depuis le web », donné par compte dans l'administration (programme
+  ou page web) ; un administrateur l'a toujours.
+- **Modèle** (Qwen2.5 1,5B Instruct, ≈ 1,1 Go, vérifié par son empreinte) téléchargé ou
+  supprimé par un administrateur ; chargé à la première demande, libéré après 15 minutes
+  sans demande.
+- **Une rédaction à la fois** sur le serveur : une autre demande reçoit « occupé ».
+- La page montre la proposition en différence et ne l'applique que sur accord, par
+  l'enregistrement ordinaire de la structure (mêmes droits, refusé si la liste a changé) ;
+  « Revenir en arrière » remet la liste d'avant. Les demandes ne sont pas journalisées.
+
 ## Reprise depuis Rusty Checklist ≤ 0.13
 
 Le serveur était intégré au programme `rusty_checklist` jusqu'à la version 0.13. Au premier

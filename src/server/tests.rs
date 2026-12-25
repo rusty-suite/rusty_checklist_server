@@ -287,6 +287,74 @@ async fn writing_profiles_are_private_to_each_account() {
 }
 
 #[tokio::test]
+async fn web_assistant_needs_its_right_and_the_model() {
+    let f = fixture("assistant");
+    let (alice, acsrf) = login(&f.app, "alice").await;
+    let start = |cookie: &str, csrf: &str| Request::post("/api/assistant").header(header::CONTENT_TYPE, "application/json").header(header::COOKIE, cookie).header("x-csrf", csrf).body(Body::from(r#"{"task":"new","request":"visite"}"#)).unwrap();
+    // Sans le droit : refusé, et la page renvoie vers le programme.
+    let (_, _, status) = call(&f.app, get("/api/assistant/status", &alice)).await;
+    assert!(status.contains("\"allowed\":false"), "{status}");
+    let (code, _, body) = call(&f.app, start(&alice, &acsrf)).await;
+    assert_eq!((code, body.as_str()), (StatusCode::FORBIDDEN, r#"{"error":"right"}"#));
+    assert_eq!(call(&f.app, start(&alice, "faux")).await.0, StatusCode::FORBIDDEN, "jeton CSRF");
+    let (_, _, page) = call(&f.app, get("/l/Clients/audit.md", &alice)).await;
+    assert!(!page.contains("id=\"assistant\""), "pas de conversation sans droit");
+    // Droit donné par l'administration (même opération que le programme) ; modèle absent.
+    super::admin::apply(&f.state, "admin", crate::protocol::AdminOp::SetAssistant { name: "alice".into(), assistant: true }).unwrap();
+    let (_, _, status) = call(&f.app, get("/api/assistant/status", &alice)).await;
+    assert!(status.contains("\"allowed\":true") && status.contains("\"installed\":false"), "{status}");
+    let (code, _, body) = call(&f.app, start(&alice, &acsrf)).await;
+    assert_eq!((code, body.as_str()), (StatusCode::PRECONDITION_FAILED, r#"{"error":"no_model"}"#));
+    // Vue d'administration : droit et état du modèle transmis au programme.
+    let view = super::admin::view(&f.state);
+    assert!(view.accounts.iter().any(|a| a.name == "alice" && a.assistant));
+    assert!(view.assistant.is_some_and(|m| !m.installed && m.size > 1_000_000_000));
+    // Rédaction d'un autre compte : introuvable.
+    let (bob, _) = login(&f.app, "bob").await;
+    assert_eq!(call(&f.app, get("/api/assistant/job?id=x", &bob)).await.0, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(&f.root);
+}
+
+/// Essai réel par l'API web : rédaction d'une modification avec le modèle déjà téléchargé
+/// (`RC_MODEL_DATA`, voir le test du même nom dans checklist_core ; liens physiques, pas de
+/// copie). `cargo test --release -- --ignored real_model`.
+#[tokio::test]
+#[ignore]
+async fn web_assistant_real_model_proposes_a_diff() {
+    let f = fixture("assistant_reel");
+    let src = crate::llm_model::dir(std::path::Path::new(&std::env::var("RC_MODEL_DATA").expect("RC_MODEL_DATA")));
+    let dst = crate::llm_model::dir(&f.data);
+    std::fs::create_dir_all(&dst).unwrap();
+    for file in crate::llm_model::FILES {
+        std::fs::hard_link(src.join(file.name), dst.join(file.name)).unwrap();
+    }
+    super::admin::apply(&f.state, "admin", crate::protocol::AdminOp::SetAssistant { name: "alice".into(), assistant: true }).unwrap();
+    let (alice, acsrf) = login(&f.app, "alice").await;
+    let body = serde_json::json!({ "task": "edit", "request": "Ajoute une tâche : prendre des photos du tableau", "base": "# Visite\n- [x] Accueil\n- [ ] Contrôler le tableau\n" }).to_string();
+    let req = Request::post("/api/assistant").header(header::CONTENT_TYPE, "application/json").header(header::COOKIE, &alice).header("x-csrf", &acsrf).body(Body::from(body)).unwrap();
+    let (code, _, started) = call(&f.app, req).await;
+    assert_eq!(code, StatusCode::OK, "{started}");
+    let id = serde_json::from_str::<serde_json::Value>(&started).unwrap()["id"].as_str().unwrap().to_string();
+    let (_, _, page) = call(&f.app, get("/l/Clients/audit.md", &alice)).await;
+    assert!(page.contains("id=\"assistant\""), "conversation proposée avec le droit et le modèle");
+    let done = loop {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let (_, _, j) = call(&f.app, get(&format!("/api/assistant/job?id={id}"), &alice)).await;
+        let v: serde_json::Value = serde_json::from_str(&j).unwrap();
+        if v["state"] != "writing" {
+            break v;
+        }
+    };
+    eprintln!("{done:#}");
+    assert_eq!(done["state"], "done");
+    let md = done["md"].as_str().unwrap();
+    assert!(md.contains("- [Validé] Accueil"), "état gardé : {md}");
+    assert!(done["changes"].as_array().unwrap().iter().any(|c| c["op"] == "added"), "différence : {done}");
+    let _ = std::fs::remove_dir_all(&f.root);
+    let _ = std::fs::remove_dir_all(&f.data);
+}
+
+#[tokio::test]
 async fn edits_need_csrf_and_fill_right() {
     let f = fixture("edit");
     let (cookie, csrf) = login(&f.app, "alice").await;
