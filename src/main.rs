@@ -21,6 +21,7 @@ mod ui;
 // Bibliothèque commune avec le client (`rusty_checklist`), réexportée à ses anciens chemins
 // pour que le code du serveur reste inchangé : `document` (écriture sûre des fichiers) et
 // `remote` (connexion du client, utilisée par les tests de bout en bout du serveur).
+pub use checklist_core::{assistant, line_diff, llm, llm_model};
 pub use checklist_core::connection as remote;
 pub use checklist_core::export;
 pub use checklist_core::images;

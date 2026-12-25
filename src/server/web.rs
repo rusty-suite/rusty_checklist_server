@@ -152,6 +152,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/profile", get(api_profile_get).post(api_profile_save))
         .route("/api/profile/rename", post(api_profile_rename))
         .route("/api/profile/delete", post(api_profile_delete))
+        .route("/api/assistant/status", get(super::assistant::api_status))
+        .route("/api/assistant", post(super::assistant::api_start))
+        .route("/api/assistant/job", get(super::assistant::api_job))
+        .route("/api/assistant/stop", post(super::assistant::api_stop))
         .route("/api/mkdir", post(api_mkdir))
         .route("/api/mklist", post(api_mklist))
         .route("/api/use", post(api_use))
@@ -1475,8 +1479,13 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
         }
     }
     body.push_str("</div>");
-    // Assistant de rédaction : dans le programme (modèle local) ; pas encore dans le navigateur.
-    if editable {
+    // Assistant de rédaction : exécuté par le serveur pour les comptes qui ont le droit (et si
+    // le modèle est installé) ; sinon, renvoi vers le programme (modèle local).
+    let restructure = (tg.mine && !a.shared) || a.edit_template;
+    if super::assistant::allowed(&st, &who) && super::assistant::installed(&st) {
+        let current = tg.store.read_text(&tg.rel).unwrap_or_default();
+        body.push_str(&assistant_drawer(&st, &who, &url, restructure, &current));
+    } else if editable {
         body.push_str(&format!("<p class=\"msg info noprint\">{}</p>", esc(&t("profiles.assistant_needs_program"))));
     }
     if !tg.mine && a.shared {
@@ -2762,13 +2771,59 @@ pub fn clean_all_images(st: &AppState) -> super::images::Cleaned {
 /// Taille maximale d'un profil (texte).
 const PROFILE_MAX: usize = 20_000;
 
+/// Colonne de conversation avec l'assistant (page d'une liste) ; le fonctionnement est dans
+/// `app.js` (« Assistant »). `restructure` : la liste peut être modifiée (sinon : nouvelle
+/// liste seulement). La liste actuelle et son empreinte servent à proposer puis appliquer
+/// (enregistrement ordinaire de la structure, refusé si la liste a changé entre-temps).
+fn assistant_drawer(st: &AppState, who: &str, url: &str, restructure: bool, current: &str) -> String {
+    let t = &st.t;
+    let profiles: String = profile_names_of(st, who).iter().map(|n| format!("<option value=\"{0}\">{0}</option>", esc(n))).collect();
+    // Textes de l'interface, lus par app.js.
+    let keys = [
+        "me", "title", "writing", "stop", "proposal", "counts", "apply", "use_new", "reject", "applied", "rejected", "replaced", "revert", "reverted", "no_change", "unchanged", "refine",
+        "busy", "right", "no_model", "error", "empty", "draft_title",
+    ];
+    let texts: String = keys.iter().map(|k| format!(" data-t-{}=\"{}\"", k.replace('_', "-"), esc(&t(&format!("assistant.{k}"))))).collect();
+    format!(
+        "<button type=\"button\" class=\"assistant-toggle noprint\" id=\"assistant-toggle\" title=\"{open_help}\">✦ {open}</button>\
+         <aside class=\"assistant noprint\" id=\"assistant\" hidden data-path=\"{path}\" data-edit=\"{restructure}\" data-base=\"{base}\"{texts}>\
+         <div class=\"assistant-head\"><strong>{title}</strong><span><button type=\"button\" class=\"quiet\" data-clear title=\"{clear}\">🗑</button><button type=\"button\" class=\"quiet\" data-close title=\"{close}\">✕</button></span></div>\
+         <div class=\"assistant-opts\"><label><input type=\"radio\" name=\"assistant-task\" value=\"edit\"{edit_on}{edit_dis}> {task_edit}</label> <label><input type=\"radio\" name=\"assistant-task\" value=\"new\"{new_on}> {task_new}</label>\
+         <label class=\"assistant-profile\">{profile} <select data-profile><option value=\"\">{profile_no}</option>{profiles}</select></label> <a href=\"/profiles\">{edit_profiles}</a></div>\
+         {ro}<div class=\"assistant-log\" data-log><p class=\"muted\" data-empty>{empty_chat}</p></div>\
+         <p class=\"muted assistant-note\" data-note></p>\
+         <form class=\"assistant-input\" data-form><textarea rows=\"2\" maxlength=\"1000\" placeholder=\"{hint}\" data-input></textarea><button class=\"primary\">{send}</button></form>\
+         <textarea hidden data-md>{md}</textarea></aside>",
+        open = esc(&t("assistant.open")),
+        open_help = esc(&t("assistant.open_help")),
+        path = esc(url),
+        base = esc(&super::store::content_hash(current)),
+        title = esc(&t("assistant.title")),
+        clear = esc(&t("assistant.clear")),
+        close = esc(&t("assistant.close")),
+        edit_on = if restructure { " checked" } else { "" },
+        edit_dis = if restructure { "" } else { " disabled" },
+        new_on = if restructure { "" } else { " checked" },
+        task_edit = esc(&t("assistant.task_edit")),
+        task_new = esc(&t("assistant.task_new")),
+        profile = esc(&t("assistant.profile")),
+        profile_no = esc(&t("assistant.profile_no")),
+        edit_profiles = esc(&t("assistant.edit_profiles")),
+        ro = if restructure { String::new() } else { format!("<p class=\"muted\">{}</p>", esc(&t("assistant.read_only"))) },
+        empty_chat = esc(&t("assistant.chat_empty")),
+        hint = esc(&t("assistant.hint")),
+        send = esc(&t("assistant.send")),
+        md = esc(current),
+    )
+}
+
 /// Dossier des profils du compte : dans son espace personnel, caché (`.profiles`, jamais
 /// listé ni ouvert par l'explorateur ni par un autre compte).
 fn profiles_dir(st: &AppState, who: &str) -> std::path::PathBuf {
     st.personal_root.join(format!("u_{}", who.to_lowercase())).join(".profiles")
 }
 
-fn profile_file(st: &AppState, who: &str, name: &str) -> Option<std::path::PathBuf> {
+pub(super) fn profile_file(st: &AppState, who: &str, name: &str) -> Option<std::path::PathBuf> {
     crate::profile_names::clean_name(name).filter(|n| n == name).map(|n| profiles_dir(st, who).join(format!("{n}.md")))
 }
 
@@ -3082,6 +3137,8 @@ impl AdminForm {
             "create_account" => O::CreateAccount { name: self.name, password: self.password, admin: on(&self.admin) },
             "set_password" => O::SetPassword { name: self.name, password: self.password },
             "set_admin" => O::SetAdmin { name: self.name, admin: self.admin == "1" },
+            "set_assistant" => O::SetAssistant { name: self.name, assistant: self.admin == "1" },
+            "assistant_model" => O::AssistantModel { install: self.admin == "1" },
             "rename_account" => O::RenameAccount { name: self.name, new_name: self.new_name },
             "delete_account" => O::DeleteAccount { name: self.name },
             "create_group" => O::CreateGroup { name: self.name },
@@ -3227,6 +3284,20 @@ async fn admin_page(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
             v = field("admin", if a.admin { "0" } else { "1" }),
             label = esc(&t(if a.admin { "admin.unmake_admin" } else { "admin.make_admin" })),
         ));
+        // Droit « Assistant depuis le web » (toujours là pour un administrateur).
+        if a.admin {
+            body.push_str(&format!("<p class=\"row muted\">{}</p>", esc(&t("assistant.right_admin"))));
+        } else {
+            body.push_str(&format!(
+                "<form method=\"post\" action=\"/admin\" class=\"row\">{h}{n}{v}<span class=\"muted\">{state}</span> <button title=\"{help}\">{label}</button></form>",
+                h = hidden("set_assistant"),
+                n = field("name", &a.name),
+                v = field("admin", if a.assistant { "0" } else { "1" }),
+                state = esc(&t(if a.assistant { "assistant.right_on" } else { "assistant.right_off" })),
+                help = esc(&t("assistant.right_help")),
+                label = esc(&t(if a.assistant { "assistant.right_remove" } else { "assistant.right_give" })),
+            ));
+        }
         body.push_str(&format!(
             "<form method=\"post\" action=\"/admin\" class=\"row\">{h}{n}<input type=\"password\" name=\"password\" autocomplete=\"new-password\" minlength=\"{min}\" required placeholder=\"{ph}\"> <button>{label}</button></form>",
             h = hidden("set_password"),
@@ -3313,6 +3384,29 @@ async fn admin_page(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
         ph = esc(&t("admin.folder_name")),
         create = esc(&t("admin.create_folder")),
     ));
+    // Modèle de l'assistant sur le serveur : état, téléchargement, suppression.
+    if let Some(m) = &view.assistant {
+        let mb = format!("{:.0}", m.size as f64 / 1_048_576.0);
+        let state = match (m.downloading, m.installed) {
+            (Some((done, total)), _) => t("assistant.model_downloading").replace("{pct}", &format!("{}", done * 100 / total.max(1))),
+            (None, true) => t("assistant.model_installed"),
+            (None, false) => t("assistant.model_missing").replace("{mb}", &mb),
+        };
+        let button = match (m.downloading, m.installed) {
+            (Some(_), _) => String::new(),
+            (None, true) => format!("<form method=\"post\" action=\"/admin\" class=\"inline\" onsubmit=\"return confirm(this.dataset.q)\" data-q=\"{q}\">{h}{v}<button class=\"danger\">{l}</button></form>", q = esc(&t("assistant.model_remove_confirm")), h = hidden("assistant_model"), v = field("admin", "0"), l = esc(&t("assistant.model_remove"))),
+            (None, false) => format!("<form method=\"post\" action=\"/admin\" class=\"inline\">{h}{v}<button class=\"primary\">{l}</button></form>", h = hidden("assistant_model"), v = field("admin", "1"), l = esc(&t("assistant.model_download").replace("{mb}", &mb))),
+        };
+        let error = if m.error.is_empty() { String::new() } else { format!("<p class=\"msg error\">{}</p>", esc(&m.error)) };
+        // Pendant le téléchargement, la page se recharge d'elle-même pour suivre la progression.
+        let refresh = if m.downloading.is_some() { "<meta http-equiv=\"refresh\" content=\"5\">" } else { "" };
+        body.push_str(&format!(
+            "<section id=\"assistant-model\">{refresh}<h2>{title}</h2><p class=\"help\">{help}</p><p><strong>{state}</strong></p>{error}{button}</section>",
+            title = esc(&t("assistant.model_title")),
+            help = esc(&t("assistant.model_help")),
+            state = esc(&state),
+        ));
+    }
     // Images jointes : supprimer celles qu'aucune liste n'utilise plus (aussi fait chaque nuit).
     body.push_str(&format!(
         "<section><h2>{title}</h2><p class=\"help\">{help}</p><form method=\"post\" action=\"/admin\">{h}<button type=\"submit\">{go}</button></form></section>",

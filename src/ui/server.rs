@@ -798,6 +798,10 @@ fn accounts(app: &mut App, ui: &mut egui::Ui) {
                 egui::CollapsingHeader::new(Text::BodyStrong.rich(title)).id_salt(("acc", name.as_str())).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         save |= ui.checkbox(&mut a.admin, lang.t("server.admin")).changed();
+                        // Droit « Assistant depuis le web » (inutile pour un administrateur : il l'a).
+                        ui.add_enabled_ui(!a.admin, |ui| {
+                            save |= ui.checkbox(&mut a.assistant, lang.t("server.assistant")).on_hover_text(lang.t("assistant.right_help")).changed();
+                        });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui_kit::button(ui, &lang.t("server.delete"), ButtonKind::Quiet).clicked() {
                                 delete = Some(name.clone());
