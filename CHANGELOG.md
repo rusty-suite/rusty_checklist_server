@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.19.0] - 2026-12-25
+
 ### Ajouté
 - Assistant de rédaction sur la page d'une liste, exécuté par le serveur : conversation, propositions en différence appliquées seulement sur accord, « Revenir en arrière ».
 - Droit « Assistant depuis le web » par compte (administration web, programme et fenêtre du serveur) ; un administrateur l'a toujours.
