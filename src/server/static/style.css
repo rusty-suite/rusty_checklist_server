@@ -271,3 +271,28 @@ a.button:hover { border-color: var(--rust); }
 .pedit textarea { width: 100%; box-sizing: border-box; font: inherit; }
 form.inline { display: inline-flex; gap: 6px; margin: 6px 8px 0 0; }
 .msg.info { color: var(--muted); }
+
+/* Assistant de rédaction : colonne à droite de la page d'une liste (voir app.js). */
+.assistant-toggle { position: fixed; right: 16px; bottom: 16px; z-index: 40; background: var(--raised); border: 1px solid var(--teal); color: var(--teal); }
+body.with-assistant .assistant-toggle { display: none; }
+.assistant { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100%); z-index: 50; display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--panel); border-left: 1px solid var(--border); }
+.assistant[hidden] { display: none; }
+body.with-assistant main { margin-right: min(420px, 100%); }
+.assistant-head { display: flex; justify-content: space-between; align-items: center; }
+.assistant-opts { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: .92em; }
+.assistant-log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.assistant-msg { padding: 8px 10px; border-radius: 6px; background: var(--bg); }
+.assistant-msg.me { background: var(--raised); }
+.assistant-msg p { margin: 2px 0; }
+.assistant-msg .small { font-size: .8em; }
+.assistant-md { white-space: pre-wrap; max-height: 260px; overflow: auto; margin: 4px 0; font-size: .85em; }
+.assistant-diff { font-family: ui-monospace, Consolas, monospace; font-size: .82em; margin: 4px 0; display: grid; }
+.assistant-line { white-space: pre-wrap; text-decoration: none; }
+.assistant-line.added { color: var(--teal); }
+.assistant-line.removed { color: var(--bad); text-decoration: line-through; }
+.assistant-line.same { color: var(--muted); }
+.assistant-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.assistant-actions .ok { color: var(--ok); }
+.assistant-input { display: grid; gap: 6px; }
+.assistant-input textarea { width: 100%; resize: vertical; font: inherit; }
+@media print { .assistant, .assistant-toggle { display: none !important; } body.with-assistant main { margin-right: auto; } }

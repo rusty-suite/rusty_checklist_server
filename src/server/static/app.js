@@ -793,3 +793,256 @@
     }
   } catch (e) { /* rien */ }
 })();
+
+// Assistant de rédaction (page d'une liste) : conversation avec le modèle du serveur. Il
+// PROPOSE seulement : chaque proposition est montrée en différence, puis appliquée sur accord
+// par l'enregistrement ordinaire de la structure (/api/template, refusé si la liste a changé
+// entre-temps) ; « Revenir en arrière » remet la liste d'avant de la même façon. Une nouvelle
+// liste passe par l'import (/api/import, dans « Mes listes »).
+// La conversation est gardée dans l'onglet (sessionStorage) : elle survit au rechargement
+// qui suit l'application. Un état « en cours » est vérifié au retour sur la liste réelle.
+(function () {
+  "use strict";
+  var box = document.getElementById("assistant");
+  var toggle = document.getElementById("assistant-toggle");
+  if (!box || !toggle) return;
+  var csrfMeta = document.querySelector('meta[name="csrf"]');
+  var csrf = csrfMeta ? csrfMeta.getAttribute("content") : "";
+  var path = box.getAttribute("data-path") || "";
+  var canEdit = box.getAttribute("data-edit") === "true";
+  var storeKey = "rcl-assistant:" + path;
+  var log = box.querySelector("[data-log]");
+  var input = box.querySelector("[data-input]");
+  var form = box.querySelector("[data-form]");
+  var note = box.querySelector("[data-note]");
+  var profile = box.querySelector("[data-profile]");
+  var CONTEXT = 2;
+  function norm(s) { return String(s || "").replace(/\r\n/g, "\n").replace(/\s+$/, ""); }
+  var current = norm(box.querySelector("[data-md]").value);
+  function tr(k) { return box.getAttribute("data-t-" + k) || k; }
+
+  var state = { open: false, messages: [], profile: "" };
+  try { state = JSON.parse(sessionStorage.getItem(storeKey)) || state; } catch (e) { /* conversation neuve */ }
+  // Retour après « Appliquer » / « Revenir en arrière » : la liste réelle dit si c'est fait.
+  state.messages.forEach(function (m) {
+    var p = m.p;
+    if (!p) return;
+    if (p.state === "applying") p.state = norm(p.md) === current ? "applied" : "pending";
+    if (p.state === "reverting") p.state = norm(p.before) === current ? "reverted" : "applied";
+  });
+  var job = null; // { id, partial }
+
+  function save() {
+    try { sessionStorage.setItem(storeKey, JSON.stringify(state)); } catch (e) { /* stockage plein */ }
+  }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function button(label, cls, onClick) {
+    var b = el("button", cls, label);
+    b.type = "button";
+    b.addEventListener("click", onClick);
+    return b;
+  }
+  function lastPending() {
+    for (var i = state.messages.length - 1; i >= 0; i--) {
+      var p = state.messages[i].p;
+      if (p) return p.state === "pending" ? p : null;
+    }
+    return null;
+  }
+  function task() {
+    var r = box.querySelector("input[name=assistant-task]:checked");
+    return r && r.value === "edit" && canEdit ? "edit" : "new";
+  }
+
+  // Envoi d'un formulaire ordinaire (la page suivante est celle de la liste).
+  function submit(action, fields) {
+    var f = document.createElement("form");
+    f.method = "post";
+    f.action = action;
+    Object.keys(fields).forEach(function (k) {
+      var i = document.createElement("input");
+      i.type = "hidden";
+      i.name = k;
+      i.value = fields[k];
+      f.appendChild(i);
+    });
+    document.body.appendChild(f);
+    f.submit();
+  }
+  function apply(p) {
+    if (p.task === "new") {
+      p.state = "applied";
+      save();
+      var title = (p.md.match(/^#\s+(.+)$/m) || [])[1] || tr("draft-title");
+      submit("/api/import", { csrf: csrf, parent: "~", name: title.slice(0, 100), text: p.md });
+      return;
+    }
+    p.state = "applying";
+    p.before = current;
+    save();
+    submit("/api/template", { csrf: csrf, path: path, text: p.md, base: box.getAttribute("data-base") || "" });
+  }
+  function revert(p) {
+    p.state = "reverting";
+    save();
+    submit("/api/template", { csrf: csrf, path: path, text: p.before, base: box.getAttribute("data-base") || "" });
+  }
+
+  // Différence : ajouts, retraits barrés ; lignes inchangées loin d'un changement repliées.
+  function diffView(changes) {
+    var wrap = el("div", "assistant-diff");
+    var near = changes.map(function (c, i) {
+      for (var j = Math.max(0, i - CONTEXT); j <= Math.min(changes.length - 1, i + CONTEXT); j++) if (changes[j].op !== "same") return true;
+      return false;
+    });
+    var hidden = 0;
+    function flush() {
+      if (hidden > 0) wrap.appendChild(el("div", "muted", tr("unchanged").replace("{n}", hidden)));
+      hidden = 0;
+    }
+    changes.forEach(function (c, i) {
+      if (c.op === "same" && !near[i]) { hidden++; return; }
+      flush();
+      var sign = c.op === "added" ? "+ " : c.op === "removed" ? "− " : "  ";
+      wrap.appendChild(el("div", "assistant-line " + c.op, sign + c.text));
+    });
+    flush();
+    return wrap;
+  }
+
+  function render() {
+    log.textContent = "";
+    if (!state.messages.length && !job) log.appendChild(el("p", "muted", box.querySelector("[data-empty]") ? box.querySelector("[data-empty]").textContent : ""));
+    state.messages.forEach(function (m) {
+      var card = el("div", "assistant-msg " + m.who);
+      card.appendChild(el("div", "muted small", m.who === "me" ? tr("me") : tr("title")));
+      if (m.text) card.appendChild(el("p", "", m.text));
+      var p = m.p;
+      if (p) {
+        if (p.task === "edit" && p.changes) {
+          var add = 0, rem = 0;
+          p.changes.forEach(function (c) { if (c.op === "added") add++; else if (c.op === "removed") rem++; });
+          if (add + rem === 0) card.appendChild(el("p", "muted", tr("no-change")));
+          else {
+            card.appendChild(el("p", "muted small", tr("counts").replace("{added}", add).replace("{removed}", rem)));
+            card.appendChild(diffView(p.changes));
+          }
+        } else {
+          card.appendChild(el("pre", "assistant-md", p.md));
+        }
+        var row = el("div", "assistant-actions");
+        if (p.state === "pending") {
+          row.appendChild(button(p.task === "new" ? tr("use-new") : tr("apply"), "primary", function () { apply(p); }));
+          row.appendChild(button(tr("reject"), "quiet", function () { p.state = "rejected"; save(); render(); }));
+        } else if (p.state === "applied") {
+          row.appendChild(el("span", "ok", "✓ " + tr("applied")));
+          if (p.task === "edit" && p.before !== undefined) row.appendChild(button(tr("revert"), "", function () { revert(p); }));
+        } else {
+          row.appendChild(el("span", "muted", tr(p.state)));
+        }
+        card.appendChild(row);
+      }
+      log.appendChild(card);
+    });
+    if (job) {
+      var w = el("div", "assistant-msg ai");
+      w.appendChild(el("p", "muted", "… " + tr("writing")));
+      if (job.partial) w.appendChild(el("pre", "assistant-md", job.partial));
+      w.appendChild(button(tr("stop"), "quiet", stop));
+      log.appendChild(w);
+    }
+    note.textContent = lastPending() ? tr("refine") : "";
+    form.querySelector("button").disabled = !!job;
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function say(text) {
+    state.messages.push({ who: "ai", text: text });
+    job = null;
+    save();
+    render();
+  }
+  function poll() {
+    if (!job) return;
+    fetch("/api/assistant/job?id=" + encodeURIComponent(job.id), { credentials: "same-origin" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!job) return;
+        if (j.state === "writing") {
+          job.partial = j.partial || "";
+          render();
+          setTimeout(poll, 1000);
+        } else if (j.state === "done") {
+          state.messages.push({ who: "ai", text: tr("proposal"), p: { task: j.task, md: j.md, changes: j.changes, state: "pending" } });
+          job = null;
+          save();
+          render();
+        } else {
+          say(j.error === "empty" ? tr("empty") : tr("error"));
+        }
+      })
+      .catch(function () { say(tr("error")); });
+  }
+  function stop() {
+    if (!job) return;
+    fetch("/api/assistant/stop", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF": csrf }, body: JSON.stringify({ id: job.id }) });
+    job = null;
+    render();
+  }
+  function send(text) {
+    var t = task();
+    var earlier = state.messages.filter(function (m) { return m.who === "me"; }).map(function (m) { return m.text; });
+    // On affine la proposition en attente ; sinon on part de la liste actuelle.
+    var pend = lastPending();
+    var base = t === "edit" ? (pend && pend.task === "edit" ? pend.md : current) : null;
+    if (pend) pend.state = "replaced";
+    state.messages.push({ who: "me", text: text });
+    job = { id: "", partial: "" };
+    save();
+    render();
+    fetch("/api/assistant", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF": csrf },
+      body: JSON.stringify({ task: t, request: text, earlier: earlier, base: base, profile: profile.value || null }),
+    })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (res) {
+        if (!res.ok) { say(tr(["busy", "right", "no_model"].indexOf(res.j.error) >= 0 ? res.j.error.replace("_", "-") : "error")); return; }
+        job.id = res.j.id;
+        setTimeout(poll, 800);
+      })
+      .catch(function () { say(tr("error")); });
+  }
+
+  function show(open) {
+    state.open = open;
+    box.hidden = !open;
+    document.body.classList.toggle("with-assistant", open);
+    save();
+    if (open) { render(); input.focus(); }
+  }
+  toggle.addEventListener("click", function () { show(box.hidden); });
+  box.querySelector("[data-close]").addEventListener("click", function () { show(false); });
+  box.querySelector("[data-clear]").addEventListener("click", function () { if (job) return; state.messages = []; save(); render(); });
+  profile.value = state.profile || "";
+  profile.addEventListener("change", function () { state.profile = profile.value; save(); });
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var text = input.value.trim();
+    if (!text || job) return;
+    input.value = "";
+    send(text);
+  });
+  // Entrée envoie, Maj+Entrée passe à la ligne.
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+  });
+  save();
+  show(!!state.open);
+})();

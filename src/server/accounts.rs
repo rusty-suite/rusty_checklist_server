@@ -194,6 +194,10 @@ pub struct Account {
     /// Dossier (chemin relatif, `""` = racine) → droits.
     #[serde(default)]
     pub rights: Rules,
+    /// Droit « Assistant depuis le web » : le modèle du serveur rédige pour ce compte (voir
+    /// `assistant`). Un administrateur l'a toujours.
+    #[serde(default)]
+    pub assistant: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

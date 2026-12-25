@@ -27,12 +27,13 @@ fn rules_out(rules: &Rules) -> AdminRules {
 pub fn view(st: &AppState) -> AdminView {
     let acc = st.accounts.read().map(|a| a.clone()).unwrap_or_default();
     AdminView {
-        accounts: acc.accounts.iter().map(|a| AdminAccount { name: a.name.clone(), admin: a.admin, groups: a.groups.clone(), rights: rules_out(&a.rights) }).collect(),
+        accounts: acc.accounts.iter().map(|a| AdminAccount { name: a.name.clone(), admin: a.admin, groups: a.groups.clone(), rights: rules_out(&a.rights), assistant: a.assistant }).collect(),
         groups: acc.groups.iter().map(|g| AdminGroup { name: g.name.clone(), rights: rules_out(&g.rights) }).collect(),
         // Racine exclue : le client la propose lui-même en tête de liste.
         folders: st.store.tree_dirs().into_iter().filter(|d| !d.is_empty()).collect(),
         rights: Right::ALL.iter().map(|r| right_id(*r)).collect(),
         min_password: rusty_server::auth::MIN_PASSWORD,
+        assistant: Some(super::assistant::model_info(st)),
     }
 }
 
@@ -78,6 +79,11 @@ pub fn apply(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static str> 
             crate::activity!(st, "Administration : {who} a renommé un compte");
             return Ok(());
         }
+        AdminOp::AssistantModel { install } => {
+            super::assistant::set_model(st, install)?;
+            crate::activity!(st, "Administration : {who} a {} le modèle de l'assistant", if install { "téléchargé" } else { "supprimé" });
+            return Ok(());
+        }
         AdminOp::Mkdir { parent, name } => {
             st.store.create_dir(&parent, name.trim()).map_err(|_| "folder")?;
             crate::activity!(st, "Administration : {who} a créé un dossier dans « {parent} »");
@@ -87,7 +93,7 @@ pub fn apply(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static str> 
     }
     // Comptes à prévenir après le changement (droits, groupe, rôle).
     let touched: Vec<String> = match &op {
-        AdminOp::SetAdmin { name, .. } | AdminOp::SetPassword { name, .. } => vec![name.clone()],
+        AdminOp::SetAdmin { name, .. } | AdminOp::SetPassword { name, .. } | AdminOp::SetAssistant { name, .. } => vec![name.clone()],
         AdminOp::SetMember { account, .. } => vec![account.clone()],
         AdminOp::SetRights { group: false, subject, .. } => vec![subject.clone()],
         AdminOp::SetRights { group: true, subject, .. } => st.accounts.read().map(|a| a.accounts.iter().filter(|x| x.groups.iter().any(|g| g.eq_ignore_ascii_case(subject))).map(|x| x.name.clone()).collect()).unwrap_or_default(),
@@ -136,6 +142,10 @@ fn apply_accounts(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static 
             }
             a.admin = admin;
         }
+        AdminOp::SetAssistant { name, assistant } => {
+            let a = acc.accounts.iter_mut().find(|a| a.name.eq_ignore_ascii_case(&name)).ok_or("unknown")?;
+            a.assistant = assistant;
+        }
         AdminOp::CreateGroup { name } => {
             let name = name.trim().to_string();
             if !valid_name(&name) {
@@ -183,7 +193,7 @@ fn apply_accounts(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static 
                 rules.insert(folder, perms);
             }
         }
-        AdminOp::DeleteAccount { .. } | AdminOp::RenameAccount { .. } | AdminOp::Mkdir { .. } => unreachable!("traités plus haut"),
+        AdminOp::DeleteAccount { .. } | AdminOp::RenameAccount { .. } | AdminOp::Mkdir { .. } | AdminOp::AssistantModel { .. } => unreachable!("traités plus haut"),
     }
     acc.save(&st.data_dir).map_err(|_| "unknown")?;
     crate::activity!(st, "Administration : changement par {who}");
