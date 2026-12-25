@@ -899,6 +899,7 @@ dependencies = [
 [[package]]
 name = "checklist_core"
 version = "0.28.0"
+source = "git+https://github.com/rusty-suite/rusty_checklist?rev=45f8c7ee055d9df5daeb1f777bc1186beec2f1e8#45f8c7ee055d9df5daeb1f777bc1186beec2f1e8"
 dependencies = [
  "candle-core",
  "candle-transformers",
