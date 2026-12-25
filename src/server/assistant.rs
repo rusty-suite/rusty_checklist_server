@@ -278,7 +278,12 @@ pub async fn api_job(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Qu
         .map_err(|e| e.to_string())
     }) {
         Ok(md) => {
-            let changes = j.base.as_deref().map(|b| crate::line_diff::diff(b, &md).into_iter().map(|c| serde_json::to_value(c).unwrap_or_default()).collect::<Vec<_>>());
+            // Liste d'avant relue et réécrite comme la proposition : une ancienne écriture
+            // (`[x]` pour `[Validé]`…) n'apparaît pas comme un changement.
+            let changes = j.base.as_deref().map(|b| {
+                let before = crate::markdown::write(&crate::markdown::parse(b));
+                crate::line_diff::diff(&before, &md).into_iter().map(|c| serde_json::to_value(c).unwrap_or_default()).collect::<Vec<_>>()
+            });
             serde_json::json!({ "state": "done", "task": if j.task == Task::Edit { "edit" } else { "new" }, "md": md, "changes": changes })
         }
         Err(e) => serde_json::json!({ "state": "error", "error": e }),
