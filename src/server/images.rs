@@ -47,6 +47,25 @@ pub fn store(list_file: &Path, data: &[u8]) -> Result<String, &'static str> {
     Ok(core::src_of(&name))
 }
 
+/// Copie les images utilisées par `text` du dossier de la liste `from` vers celui de la
+/// liste `to` (copie d'un modèle dans un autre dossier). Les images déjà présentes (même
+/// nom = même contenu) ne sont pas recopiées ; une image absente est ignorée.
+pub fn copy_referenced(text: &str, from: &Path, to: &Path) {
+    let (Some(src_dir), Some(dst_dir)) = (from.parent().map(|p| p.join(core::DIR)), to.parent().map(|p| p.join(core::DIR))) else { return };
+    if src_dir == dst_dir {
+        return;
+    }
+    for name in core::referenced(text) {
+        let (src, dst) = (src_dir.join(&name), dst_dir.join(&name));
+        if dst.exists() || !src.is_file() {
+            continue;
+        }
+        if std::fs::create_dir_all(&dst_dir).and_then(|_| std::fs::copy(&src, &dst)).is_err() {
+            log::warn!("Image non copiée avec le modèle : {name}");
+        }
+    }
+}
+
 /// Octets et type d'une image d'une liste (`src` tel qu'écrit dans la liste).
 pub fn load(list_file: &Path, src: &str) -> Option<(Vec<u8>, &'static str)> {
     let name = core::stored_name(src)?;

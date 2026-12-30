@@ -501,7 +501,12 @@
               }
             });
         });
-      }, Promise.resolve()).then(function () { syncImages(item); }, function () { saveState("unsaved"); syncImages(item); });
+      }, Promise.resolve()).then(function () { syncImages(item); }, function (e) {
+        // Refus ou erreur : dit clairement, jamais en silence.
+        saveState("unsaved");
+        showStatus("error", head.getAttribute("data-msg-error") + " (" + e.message + ")");
+        syncImages(item);
+      });
     }
     document.querySelectorAll(".item .imgs").forEach(function (box) {
       var item = box.closest(".item");

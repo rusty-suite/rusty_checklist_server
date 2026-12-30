@@ -260,6 +260,43 @@ async fn images_follow_list_rights_and_only_safe_formats_are_stored() {
 }
 
 #[tokio::test]
+async fn images_on_a_template_go_to_the_new_working_list_with_its_images() {
+    let f = fixture("images_modele");
+    // Modèle avec une image fixe et un champ « images à joindre ».
+    let png = b"\x89PNG\r\n\x1a\nimage-du-modele".to_vec();
+    let fixed = super::images::store(&f.root.join("Clients/visite.md"), &png).unwrap();
+    std::fs::write(f.root.join("Clients/visite.md"), format!("# Visite\n- [ ] Accueil\n![Plan]({fixed})\n- Photos {{}} <!-- images -->\n")).unwrap();
+    let (cookie, csrf) = login(&f.app, "alice").await;
+    // Envoi d'une image sur le modèle (droit « Utiliser ») : accepté, rangée dans l'espace
+    // personnel ; le modèle ne change pas et aucune copie n'est créée par l'envoi.
+    let photo = b"\x89PNG\r\n\x1a\nphoto-de-alice".to_vec();
+    let req = Request::post("/api/image?path=Clients/visite.md").header(header::COOKIE, &cookie).header("x-csrf", &csrf).body(Body::from(photo)).unwrap();
+    let (status, _, json) = call(&f.app, req).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let src = json.split("\"src\":\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let personal = f.data.join("personal/u_alice");
+    assert!(personal.join(&src).is_file(), "photo dans l'espace personnel");
+    assert!(!f.root.join("Clients").join(&src).exists(), "le modèle ne change pas");
+    // Aperçu sur la page du modèle avant la création de la copie.
+    let img = |p: &str| format!("/api/image?path={p}&src={}", src.replace('/', "%2F"));
+    assert_eq!(call(&f.app, get(&img("Clients/visite.md"), &cookie)).await.0, StatusCode::OK, "aperçu sur le modèle");
+    let (bob, _) = login(&f.app, "lecteur").await;
+    assert_eq!(call(&f.app, get(&img("Clients/visite.md"), &bob)).await.0, StatusCode::NOT_FOUND, "jamais l'espace d'un autre compte");
+    // La valeur du champ crée la checklist de travail (comme toute première modification).
+    let body = format!(r#"{{"path":"Clients/visite.md","line":3,"note":"![photo]({src})"}}"#);
+    let (status, _, json) = call(&f.app, edit(&cookie, Some(&csrf), &body)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let copy = my_copy(&f, "alice", "Clients/visite.md");
+    assert!(json.contains(&format!("\"moved\":\"~/{copy}\"")), "{json}");
+    // L'image fixe du modèle a été copiée avec lui ; la photo et le plan sont lisibles.
+    assert!(personal.join(&fixed).is_file(), "image du modèle copiée avec la liste");
+    let (_, _, page) = call(&f.app, get(&format!("/l/~/{copy}"), &cookie)).await;
+    assert!(page.contains(&format!("data-src=\"{src}\"")) && page.contains("photo"), "vignette et nom dans la page");
+    assert_eq!(call(&f.app, get(&img(&format!("~/{copy}")), &cookie)).await.0, StatusCode::OK);
+    let _ = std::fs::remove_dir_all(&f.root);
+}
+
+#[tokio::test]
 async fn writing_profiles_are_private_to_each_account() {
     let f = fixture("profils");
     let (alice, acsrf) = login(&f.app, "alice").await;

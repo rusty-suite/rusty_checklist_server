@@ -542,6 +542,12 @@ fn by_id(store: &Store, rel: &str) -> String {
 
 /// Magasin de l'espace personnel d'un compte (créé à la première utilisation).
 /// Dossier de l'espace personnel d'un compte.
+/// Emplacement (fictif) d'une liste à la racine de l'espace personnel : là où les
+/// checklists de travail sont créées ; ses images vont dans son dossier `.images`.
+fn personal_list_place(st: &AppState, who: &str) -> std::path::PathBuf {
+    personal_dir(st, who).join("liste.md")
+}
+
 fn personal_dir(st: &AppState, who: &str) -> std::path::PathBuf {
     st.personal_root.join(format!("u_{}", who.to_lowercase()))
 }
@@ -1966,6 +1972,11 @@ fn make_copy(st: &AppState, who: &str, tg: &Target, new: bool) -> Option<String>
     let file = super::copies::new_copy_file(&name);
     match mine.create_list("", &file, &text) {
         Ok(path) => {
+            // Images du modèle : copiées avec lui (la copie est dans un autre dossier ; sans
+            // elles, ses images restaient introuvables).
+            if let (Some(from), Some(to)) = (tg.store.resolve(&tg.rel), mine.resolve(&path)) {
+                super::images::copy_referenced(&text, &from, &to);
+            }
             copies.add(&path, super::copies::CopyInfo { source: tg.rel.clone(), name, shared: None, finished: false });
             if let Err(e) = copies.save(&dir) {
                 log::warn!("Index des copies non enregistré : {e}");
@@ -2709,7 +2720,10 @@ async fn api_image_get(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, 
         return StatusCode::FORBIDDEN.into_response();
     }
     let Some(file) = tg.store.resolve(&tg.rel) else { return StatusCode::NOT_FOUND.into_response() };
-    let Some((data, mime)) = super::images::load(&file, &q.src) else { return StatusCode::NOT_FOUND.into_response() };
+    // Modèle en cours de remplissage : une image ajoutée attend dans son espace personnel
+    // (voir `api_image_post`) jusqu'à la création de sa checklist de travail.
+    let found = super::images::load(&file, &q.src).or_else(|| (!tg.mine && access(&st, &who, &tg).copy).then(|| super::images::load(&personal_list_place(&st, &who), &q.src)).flatten());
+    let Some((data, mime)) = found else { return StatusCode::NOT_FOUND.into_response() };
     let mut res = data.into_response();
     let h = res.headers_mut();
     h.insert("content-type", HeaderValue::from_static(mime));
@@ -2730,10 +2744,19 @@ async fn api_image_post(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap,
     }
     let Some(tg) = target(&st, &who, &q.path) else { return StatusCode::FORBIDDEN.into_response() };
     let a = access(&st, &who, &tg);
-    if !(a.fill || a.edit_template) {
+    // Modèle qu'on peut utiliser sans le changer : l'image va dans son espace personnel, là
+    // où sa checklist de travail sera créée par la première valeur enregistrée (`api_edit`,
+    // « moved »). Le modèle ne change jamais ; aucune copie n'est créée ici (le programme
+    // et la page web suivent la copie au même moment qu'avant). Avant, l'envoi était refusé
+    // et le champ restait vide.
+    let file = if a.fill || a.edit_template {
+        let Some(file) = tg.store.resolve(&tg.rel).filter(|p| p.is_file()) else { return StatusCode::NOT_FOUND.into_response() };
+        file
+    } else if a.copy && !tg.mine {
+        personal_list_place(&st, &who)
+    } else {
         return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(file) = tg.store.resolve(&tg.rel).filter(|p| p.is_file()) else { return StatusCode::NOT_FOUND.into_response() };
+    };
     match super::images::store(&file, &body) {
         Ok(src) => Json(serde_json::json!({ "src": src })).into_response(),
         Err("too_big") => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
