@@ -5,6 +5,11 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+### Corrigé
+- Page web : ajouter une image à un champ d'un modèle que l'on utilise (droit « Utiliser ») était refusé et le champ restait vide ; l'image est maintenant gardée dans son espace et suit sa checklist de travail.
+- Les images d'un modèle sont copiées avec lui dans la checklist de travail (elles étaient introuvables dans la copie).
+- Une image refusée est signalée sur la page au lieu d'être ignorée.
+
 ## [0.19.0] - 2026-12-25
 
 ### Ajouté
