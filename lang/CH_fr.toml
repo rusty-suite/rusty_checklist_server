@@ -319,6 +319,7 @@ msg_pending = "{n} modification(s) gardée(s) sur ce poste, en attente de synchr
 msg_conflict = "Quelqu'un a modifié cette ligne avant vous : sa modification est gardée, la vôtre n'a pas été appliquée."
 msg_conflict_by = "{by} a modifié cette ligne avant vous : sa modification est gardée, la vôtre n'a pas été appliquée."
 msg_synced = "{n} modification(s) laissée(s) sur ce poste lors d'une visite précédente : synchronisation…"
+msg_cancel = "Annuler"
 history = "Historique des modifications"
 history_empty = "Aucune modification pour l'instant."
 history_note = "note"

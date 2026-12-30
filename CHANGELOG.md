@@ -5,6 +5,12 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.19.2] - 2026-12-30
+
+### Ajouté
+- Envoi d'images par morceaux (`/api/image/part`) : reprise après une coupure, abandon (partie reçue effacée), image vérifiée (taille, format, empreinte) avant d'être rangée ; envois abandonnés supprimés au nettoyage après 24 h. Utilisé par le programme et par la page web.
+- Page web : progression et « Annuler » pendant l'envoi d'images ; un fichier illisible est signalé sans arrêter les autres.
+
 ## [0.19.1] - 2026-12-30
 
 ### Corrigé

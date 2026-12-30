@@ -319,6 +319,7 @@ msg_pending = "{n} modifica/e conservata/e su questo computer, in attesa di sinc
 msg_conflict = "Qualcuno ha modificato questa riga prima di te: la sua modifica è mantenuta, la tua non è stata applicata."
 msg_conflict_by = "{by} ha modificato questa riga prima di te: la sua modifica è mantenuta, la tua non è stata applicata."
 msg_synced = "{n} modifica/e lasciata/e su questo computer durante una visita precedente: sincronizzazione…"
+msg_cancel = "Annulla"
 history = "Cronologia delle modifiche"
 history_empty = "Nessuna modifica per ora."
 history_note = "nota"
