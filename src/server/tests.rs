@@ -297,6 +297,19 @@ async fn images_on_a_template_go_to_the_new_working_list_with_its_images() {
 }
 
 #[tokio::test]
+async fn a_phone_photo_of_several_megabytes_is_accepted() {
+    let f = fixture("grande_photo");
+    let (cookie, csrf) = login(&f.app, "alice").await;
+    // Photo de téléphone : plusieurs Mo (en-tête JPEG puis contenu).
+    let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+    jpg.resize(4 * 1024 * 1024, 0x55);
+    let req = Request::post("/api/image?path=Clients/audit.md").header(header::COOKIE, &cookie).header("x-csrf", &csrf).body(Body::from(jpg)).unwrap();
+    let (status, _, json) = call(&f.app, req).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let _ = std::fs::remove_dir_all(&f.root);
+}
+
+#[tokio::test]
 async fn writing_profiles_are_private_to_each_account() {
     let f = fixture("profils");
     let (alice, acsrf) = login(&f.app, "alice").await;
@@ -981,6 +994,19 @@ fn heavy_client_talks_to_a_real_server() {
         let r = c.edit("Equipe/tour.md", 1, Some("done"), None, Some("todo"), None).unwrap();
         let mine = r.moved.clone().expect("copie");
         assert!(mine.starts_with("~/c-"));
+        // Grande image envoyée par morceaux sur HTTPS : progression suivie, reprise par nom.
+        let mut photo = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        photo.resize(1_500_000, 0x37);
+        let steps = std::sync::atomic::AtomicUsize::new(0);
+        let src = c.upload_image_resumable(&mine, &photo, &|_, _| { steps.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }, &|| false).unwrap();
+        assert!(src.starts_with(".images/") && steps.load(std::sync::atomic::Ordering::Relaxed) > 5, "plusieurs morceaux");
+        assert_eq!(c.image(&mine, &src).unwrap().len(), photo.len(), "image complète relue");
+        // Déjà sur le serveur : réponse immédiate, rien à renvoyer.
+        assert_eq!(c.upload_image_resumable(&mine, &photo, &|_, _| {}, &|| false).unwrap(), src);
+        // Annulation : arrêt propre, rien de rangé.
+        let mut other = photo.clone();
+        other[100] = 1;
+        assert!(matches!(c.upload_image_resumable(&mine, &other, &|_, _| {}, &|| true), Err(RemoteError::Network(m)) if m == "cancelled"));
         // Conflit : la valeur vue n'est plus la bonne.
         match c.edit(&mine, 1, Some("cancel"), None, Some("todo"), None) {
             Err(RemoteError::Refused(rf)) => assert_eq!((rf.error.as_str(), rf.state.as_deref()), ("conflict", Some("done"))),

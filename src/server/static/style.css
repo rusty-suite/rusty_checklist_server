@@ -296,3 +296,8 @@ body.with-assistant main { margin-right: min(420px, 100%); }
 .assistant-input { display: grid; gap: 6px; }
 .assistant-input textarea { width: 100%; resize: vertical; font: inherit; }
 @media print { .assistant, .assistant-toggle { display: none !important; } body.with-assistant main { margin-right: auto; } }
+
+/* Envoi d'images par morceaux : progression et « Annuler » sous le champ. */
+.upload-bar { display: flex; gap: 8px; align-items: center; flex-basis: 100%; margin-top: 4px; font-size: .85em; color: var(--muted); }
+.upload-bar progress { flex: 0 0 160px; }
+

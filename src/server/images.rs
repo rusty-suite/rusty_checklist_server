@@ -66,6 +66,80 @@ pub fn copy_referenced(text: &str, from: &Path, to: &Path) {
     }
 }
 
+/// Envoi abandonné supprimé au nettoyage après ce temps (secondes).
+const PART_MAX_AGE_SECS: u64 = 24 * 3600;
+
+/// Où en est un envoi par morceaux.
+#[derive(Debug, PartialEq)]
+pub enum Part {
+    /// Octets déjà reçus (reprendre ici).
+    Received(u64),
+    /// Image complète, vérifiée et rangée : chemin à écrire dans la liste.
+    Done(String),
+}
+
+/// Dossier des images, fichier en cours et fichier final d'un envoi ; `None` si le nom n'est
+/// pas un nom d'image sûr.
+fn part_paths(list_file: &Path, name: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    core::stored_name(&core::src_of(name))?;
+    let dir = list_file.parent()?.join(core::DIR);
+    Some((dir.clone(), dir.join(format!(".{name}.part")), dir.join(name)))
+}
+
+/// État d'un envoi par morceaux (reprise après une coupure).
+pub fn part_status(list_file: &Path, name: &str) -> Result<Part, &'static str> {
+    let (_, part, dest) = part_paths(list_file, name).ok_or("name")?;
+    if dest.is_file() {
+        return Ok(Part::Done(core::src_of(name)));
+    }
+    Ok(Part::Received(std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0)))
+}
+
+/// Ajoute un morceau à l'envoi `name` (taille finale `total`). Un morceau qui ne commence
+/// pas là où l'envoi en est n'est pas écrit : la réponse dit où reprendre. Complet, le
+/// contenu est vérifié (taille, format, nom = empreinte du contenu) puis rangé.
+pub fn part_append(list_file: &Path, name: &str, offset: u64, total: u64, data: &[u8]) -> Result<Part, &'static str> {
+    use std::io::Write;
+    let (dir, part, dest) = part_paths(list_file, name).ok_or("name")?;
+    if total as usize > core::MAX_BYTES {
+        return Err("too_big");
+    }
+    if dest.is_file() {
+        let _ = std::fs::remove_file(&part);
+        return Ok(Part::Done(core::src_of(name)));
+    }
+    let current = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    if offset != current {
+        return Ok(Part::Received(current));
+    }
+    if current + data.len() as u64 > total {
+        return Err("size");
+    }
+    std::fs::create_dir_all(&dir).map_err(|_| "write")?;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&part).map_err(|_| "write")?;
+    f.write_all(data).and_then(|_| f.flush()).map_err(|_| "write")?;
+    drop(f);
+    let received = current + data.len() as u64;
+    if received < total {
+        return Ok(Part::Received(received));
+    }
+    // Complet : vérifié avant d'être rangé (jamais un fichier faux sous un nom d'image).
+    let bytes = std::fs::read(&part).map_err(|_| "write")?;
+    if core::upload_name(&bytes).as_deref() != Some(name) {
+        let _ = std::fs::remove_file(&part);
+        return Err("format");
+    }
+    std::fs::rename(&part, &dest).map_err(|_| "write")?;
+    Ok(Part::Done(core::src_of(name)))
+}
+
+/// Abandon d'un envoi : la partie reçue est effacée.
+pub fn part_cancel(list_file: &Path, name: &str) {
+    if let Some((_, part, _)) = part_paths(list_file, name) {
+        let _ = std::fs::remove_file(part);
+    }
+}
+
 /// Octets et type d'une image d'une liste (`src` tel qu'écrit dans la liste).
 pub fn load(list_file: &Path, src: &str) -> Option<(Vec<u8>, &'static str)> {
     let name = core::stored_name(src)?;
@@ -91,15 +165,25 @@ pub fn clean_dir(dir: &Path) -> Cleaned {
         .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("md")))
         .filter_map(|e| std::fs::read_to_string(e.path()).ok())
         .collect();
-    let stored: Vec<(String, PathBuf, u64)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let m = e.metadata().ok()?;
-            m.is_file().then(|| (e.file_name().to_string_lossy().to_string(), e.path(), m.len()))
-        })
-        .collect();
-    let unused = core::unused(stored.iter().map(|(n, _, _)| n.as_str()), lists.iter().map(String::as_str));
     let mut out = Cleaned::default();
+    let mut stored: Vec<(String, PathBuf, u64)> = Vec::new();
+    for e in entries.flatten() {
+        let Ok(m) = e.metadata() else { continue };
+        if !m.is_file() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        // Envoi par morceaux en cours (`.<nom>.part`) : gardé, sauf abandonné depuis longtemps.
+        if name.starts_with('.') {
+            let old = m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > PART_MAX_AGE_SECS);
+            if old && std::fs::remove_file(e.path()).is_ok() {
+                out += Cleaned { files: 1, bytes: m.len() };
+            }
+            continue;
+        }
+        stored.push((name, e.path(), m.len()));
+    }
+    let unused = core::unused(stored.iter().map(|(n, _, _)| n.as_str()), lists.iter().map(String::as_str));
     for (name, path, len) in &stored {
         if unused.contains(name) && std::fs::remove_file(path).is_ok() {
             out += Cleaned { files: 1, bytes: *len };
@@ -133,6 +217,40 @@ pub fn clean_tree(root: &Path) -> Cleaned {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_by_parts_resumes_checks_and_cancels() {
+        let root = std::env::temp_dir().join(format!("rcls_part_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let list = root.join("liste.md");
+        let mut data = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        data.resize(500_000, 7);
+        let name = core::upload_name(&data).unwrap();
+        let total = data.len() as u64;
+        assert_eq!(part_status(&list, &name), Ok(Part::Received(0)));
+        assert_eq!(part_append(&list, &name, 0, total, &data[..200_000]), Ok(Part::Received(200_000)));
+        // Coupure puis reprise : un morceau au mauvais endroit n'est pas écrit.
+        assert_eq!(part_append(&list, &name, 0, total, &data[..1000]), Ok(Part::Received(200_000)));
+        assert_eq!(part_status(&list, &name), Ok(Part::Received(200_000)));
+        // Le nettoyage garde un envoi en cours.
+        clean_dir(&root);
+        assert_eq!(part_status(&list, &name), Ok(Part::Received(200_000)));
+        assert_eq!(part_append(&list, &name, 200_000, total, &data[200_000..]), Ok(Part::Done(core::src_of(&name))));
+        assert_eq!(std::fs::read(root.join(core::DIR).join(&name)).unwrap(), data);
+        // Contenu différent du nom annoncé : refusé, rien de rangé.
+        let mut bad = data.clone();
+        bad[10] = 1;
+        assert_eq!(part_append(&list, &name.replace('0', "1"), 0, total, &bad), Err("format"));
+        // Abandon : la partie reçue est effacée ; nom dangereux refusé.
+        let other = core::upload_name(&bad).unwrap();
+        part_append(&list, &other, 0, total, &bad[..1000]).unwrap();
+        part_cancel(&list, &other);
+        assert_eq!(part_status(&list, &other), Ok(Part::Received(0)));
+        assert_eq!(part_status(&list, "../x.png"), Err("name"));
+        assert_eq!(part_append(&list, &other, 0, (core::MAX_BYTES + 1) as u64, b"x"), Err("too_big"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn stored_images_are_served_back_and_unused_ones_are_cleaned() {

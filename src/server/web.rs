@@ -146,6 +146,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/summary", get(summary))
         .route("/api/edit", post(api_edit))
         .route("/api/image", get(api_image_get).post(api_image_post).layer(axum::extract::DefaultBodyLimit::max(crate::images::MAX_BYTES + 4096)))
+        .route("/api/image/part", get(api_image_part_get).post(api_image_part_post).layer(axum::extract::DefaultBodyLimit::max(crate::images::CHUNK + 4096)))
         .route("/api/images/clean", post(api_images_clean))
         .route("/profiles", get(profiles_page).post(profiles_form))
         .route("/api/profiles", get(api_profiles))
@@ -1400,7 +1401,7 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
          data-msg-offline=\"{m_off}\" data-msg-session=\"{m_session}\" data-msg-refused=\"{m_refused}\" data-msg-error=\"{m_error}\" \
          data-msg-locked=\"{m_locked}\" data-msg-denied=\"{m_denied}\" data-msg-missing=\"{m_missing}\" data-msg-full=\"{m_full}\" data-msg-changed=\"{m_changed}\" \
          data-msg-saving=\"{m_saving}\" data-msg-saved=\"{m_saved}\" data-msg-unsaved=\"{m_unsaved}\" data-msg-retry=\"{m_retry}\" \
-         data-msg-pending=\"{m_pending}\" data-msg-conflict=\"{m_conflict}\" data-msg-conflict-by=\"{m_conflict_by}\" data-msg-synced=\"{m_synced}\" \
+         data-msg-pending=\"{m_pending}\" data-msg-conflict=\"{m_conflict}\" data-msg-conflict-by=\"{m_conflict_by}\" data-msg-synced=\"{m_synced}\" data-msg-cancel=\"{m_cancel}\" \
          data-state-names=\"{state_names}\" data-note-word=\"{note_word}\">{name_line}{badge}{from_line}{owner_line}<p class=\"muted explain\">{explain}</p>{shared_line}{prog}<p class=\"save-state\" id=\"save-state\" aria-live=\"polite\"></p><div class=\"actions\">{actions}</div>{rename_new}</div>\
          <div id=\"status\" class=\"status\" role=\"status\" aria-live=\"polite\" hidden></div><div class=\"doc\">",
         m_off = esc(&t("web.msg_offline")),
@@ -1420,6 +1421,7 @@ async fn list(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, UrlPath(p
         m_conflict = esc(&t("web.msg_conflict")),
         m_conflict_by = esc(&t("web.msg_conflict_by")),
         m_synced = esc(&t("web.msg_synced")),
+        m_cancel = esc(&t("web.msg_cancel")),
         // Noms des états pour l'historique ajouté en direct (« todo=À faire|done=Validé… »).
         state_names = esc(&["todo", "progress", "done", "cancel", "ok", "nok"].iter().map(|n| format!("{n}={}", t(state_key_of(n)))).collect::<Vec<_>>().join("|")),
         note_word = esc(&t("web.history_note")),
@@ -2734,6 +2736,77 @@ async fn api_image_get(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, 
     res
 }
 
+/// Liste à côté de laquelle ranger les images envoyées pour `tg` (droits vérifiés).
+/// Modèle qu'on peut utiliser sans le changer : l'image va dans son espace personnel, là où
+/// sa checklist de travail sera créée par la première valeur enregistrée (`api_edit`,
+/// « moved »). Le modèle ne change jamais ; aucune copie n'est créée ici (le programme et la
+/// page web suivent la copie au même moment qu'avant).
+fn image_place(st: &AppState, who: &str, tg: &Target) -> Result<std::path::PathBuf, StatusCode> {
+    let a = access(st, who, tg);
+    if a.fill || a.edit_template {
+        tg.store.resolve(&tg.rel).filter(|p| p.is_file()).ok_or(StatusCode::NOT_FOUND)
+    } else if a.copy && !tg.mine {
+        Ok(personal_list_place(st, who))
+    } else {
+        Err(StatusCode::FORBIDDEN)
+    }
+}
+
+#[derive(Deserialize)]
+struct PartQuery {
+    path: String,
+    name: String,
+    #[serde(default)]
+    offset: u64,
+    #[serde(default)]
+    total: u64,
+    #[serde(default)]
+    cancel: String,
+}
+
+fn part_reply(r: Result<super::images::Part, &'static str>) -> Response {
+    match r {
+        Ok(super::images::Part::Received(n)) => Json(serde_json::json!({ "received": n })).into_response(),
+        Ok(super::images::Part::Done(src)) => Json(serde_json::json!({ "src": src })).into_response(),
+        Err("too_big") => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err("format") => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "PNG, JPEG, GIF, WebP").into_response(),
+        Err("name") | Err("size") => StatusCode::BAD_REQUEST.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Envoi d'une image par morceaux : où en est l'envoi `name` (reprise après une coupure).
+async fn api_image_part_get(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<PartQuery>) -> Response {
+    let Some((who, _)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    let Some(tg) = target(&st, &who, &q.path) else { return StatusCode::FORBIDDEN.into_response() };
+    match image_place(&st, &who, &tg) {
+        Ok(file) => part_reply(super::images::part_status(&file, &q.name)),
+        Err(code) => code.into_response(),
+    }
+}
+
+/// Envoi d'une image par morceaux : un morceau (corps) à la position `offset`, ou l'abandon
+/// (`cancel=1`). Chaque morceau est petit (`images::CHUNK`) : il passe toujours dans le délai
+/// d'une requête, et une coupure ne fait perdre que lui.
+async fn api_image_part_post(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<PartQuery>, body: axum::body::Bytes) -> Response {
+    let Some((who, csrf)) = session(&st, &headers) else { return StatusCode::UNAUTHORIZED.into_response() };
+    if !csrf_ok(&csrf, headers.get("x-csrf").and_then(|v| v.to_str().ok()).unwrap_or("")) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(tg) = target(&st, &who, &q.path) else { return StatusCode::FORBIDDEN.into_response() };
+    let file = match image_place(&st, &who, &tg) {
+        Ok(f) => f,
+        Err(code) => return code.into_response(),
+    };
+    if !q.cancel.is_empty() {
+        super::images::part_cancel(&file, &q.name);
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let (name, offset, total) = (q.name.clone(), q.offset, q.total);
+    let r = tokio::task::spawn_blocking(move || super::images::part_append(&file, &name, offset, total, &body)).await.unwrap_or(Err("write"));
+    part_reply(r)
+}
+
 /// Envoi d'une image pour la liste `?path=` (corps : les octets de l'image). Il faut pouvoir
 /// remplir la liste ou en modifier le modèle. Réponse : `{"src": ".images/<nom>"}`.
 async fn api_image_post(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ImageQuery>, body: axum::body::Bytes) -> Response {
@@ -2743,19 +2816,9 @@ async fn api_image_post(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap,
         return StatusCode::FORBIDDEN.into_response();
     }
     let Some(tg) = target(&st, &who, &q.path) else { return StatusCode::FORBIDDEN.into_response() };
-    let a = access(&st, &who, &tg);
-    // Modèle qu'on peut utiliser sans le changer : l'image va dans son espace personnel, là
-    // où sa checklist de travail sera créée par la première valeur enregistrée (`api_edit`,
-    // « moved »). Le modèle ne change jamais ; aucune copie n'est créée ici (le programme
-    // et la page web suivent la copie au même moment qu'avant). Avant, l'envoi était refusé
-    // et le champ restait vide.
-    let file = if a.fill || a.edit_template {
-        let Some(file) = tg.store.resolve(&tg.rel).filter(|p| p.is_file()) else { return StatusCode::NOT_FOUND.into_response() };
-        file
-    } else if a.copy && !tg.mine {
-        personal_list_place(&st, &who)
-    } else {
-        return StatusCode::FORBIDDEN.into_response();
+    let file = match image_place(&st, &who, &tg) {
+        Ok(f) => f,
+        Err(code) => return code.into_response(),
     };
     match super::images::store(&file, &body) {
         Ok(src) => Json(serde_json::json!({ "src": src })).into_response(),

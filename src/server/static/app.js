@@ -487,25 +487,84 @@
       input.value = imageMarkdown(Array.prototype.slice.call(item.querySelectorAll(".imgs figure")));
       noteOp(item.getAttribute("data-line"), input);
     }
+    // Envoi par morceaux (même règle que le programme) : chaque morceau passe dans le délai
+    // d'une requête, une coupure est reprise là où le serveur s'est arrêté, « Annuler » efface
+    // l'envoi en cours. Le nom (empreinte du contenu, comme le serveur) sert de clé de reprise.
+    var CHUNK = 192 * 1024;
+    function imageName(b) {
+      var ext = null;
+      if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47 && b[4] === 0x0D && b[5] === 0x0A && b[6] === 0x1A && b[7] === 0x0A) ext = "png";
+      else if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) ext = "jpg";
+      else if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38 && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61) ext = "gif";
+      else if (b.length > 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) ext = "webp";
+      if (!ext) return null;
+      // FNV-1a 64 bits, comme `images::file_name`.
+      var h = 0xcbf29ce484222325n, p = 0x100000001b3n, m = 0xffffffffffffffffn;
+      for (var i = 0; i < b.length; i++) { h ^= BigInt(b[i]); h = (h * p) & m; }
+      return h.toString(16).padStart(16, "0") + (b.length >>> 0).toString(16).padStart(8, "0") + "." + ext;
+    }
+    function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    function sendImage(file, onProgress, isCancelled) {
+      return file.arrayBuffer().then(function (ab) {
+        var bytes = new Uint8Array(ab);
+        var name = imageName(bytes);
+        if (!name) throw new Error("PNG, JPEG, GIF, WebP");
+        var q = "/api/image/part?path=" + encodeURIComponent(path) + "&name=" + name;
+        var status = function () { return fetch(q, { credentials: "same-origin" }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); }); };
+        var failures = 0;
+        function step(st) {
+          if (st.src) { onProgress(bytes.length, bytes.length); return st.src; }
+          var off = Math.min(st.received || 0, bytes.length);
+          onProgress(off, bytes.length);
+          if (isCancelled()) {
+            return fetch(q + "&cancel=1", { method: "POST", credentials: "same-origin", headers: { "X-CSRF": csrf } }).then(function () { throw new Error("cancelled"); });
+          }
+          return fetch(q + "&offset=" + off + "&total=" + bytes.length, { method: "POST", credentials: "same-origin", headers: { "X-CSRF": csrf }, body: bytes.slice(off, off + CHUNK) })
+            .then(function (r) { if (!r.ok) { var e = new Error(r.status); e.refused = r.status < 500; throw e; } return r.json(); })
+            .then(function (next) { failures = 0; return step(next); }, function (e) {
+              // Refus du serveur (droits, format) : arrêt ; coupure : on reprend.
+              if (e.refused || ++failures > 6) throw e;
+              return sleep(1000 * Math.pow(2, Math.min(failures, 4))).then(status).then(step, function () { return step(st); });
+            });
+        }
+        return status().then(step);
+      });
+    }
     function uploadImages(item, files) {
       var box = item.querySelector(".imgs");
       if (!box) return;
       saveState("saving");
-      Array.prototype.reduce.call(files, function (chain, file) {
+      // Progression et « Annuler » sur la ligne du champ.
+      var bar = document.createElement("div");
+      bar.className = "upload-bar";
+      var meter = document.createElement("progress"); meter.max = 1; meter.value = 0;
+      var label = document.createElement("span");
+      var stop = document.createElement("button"); stop.type = "button"; stop.textContent = head.getAttribute("data-msg-cancel") || "×";
+      var cancelled = false;
+      stop.addEventListener("click", function () { cancelled = true; });
+      bar.appendChild(meter); bar.appendChild(label); bar.appendChild(stop);
+      item.appendChild(bar);
+      var list = Array.prototype.slice.call(files);
+      var errors = [];
+      list.reduce(function (chain, file, k) {
         return chain.then(function () {
-          return fetch("/api/image?path=" + encodeURIComponent(path), { method: "POST", credentials: "same-origin", headers: { "X-CSRF": csrf }, body: file })
-            .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-            .then(function (j) {
-              if (!box.querySelector('figure[data-src="' + j.src + '"]')) {
-                box.appendChild(figureFor(j.src, (file.name || "").replace(/\.[^.]+$/, "")));
-              }
-            });
+          if (cancelled) return;
+          return sendImage(file, function (done, total) {
+            meter.value = total ? done / total : 0;
+            label.textContent = (k + 1) + "/" + list.length + " " + file.name + " " + Math.round(100 * (total ? done / total : 0)) + " %";
+          }, function () { return cancelled; }).then(function (src) {
+            if (!box.querySelector('figure[data-src="' + src + '"]')) {
+              box.appendChild(figureFor(src, (file.name || "").replace(/\.[^.]+$/, "")));
+            }
+          }, function (e) {
+            // Fichier illisible (déplacé, supprimé) ou refusé : signalé, les autres continuent.
+            if (e.message !== "cancelled") errors.push(file.name + " : " + e.message);
+          });
         });
-      }, Promise.resolve()).then(function () { syncImages(item); }, function (e) {
-        // Refus ou erreur : dit clairement, jamais en silence.
-        saveState("unsaved");
-        showStatus("error", head.getAttribute("data-msg-error") + " (" + e.message + ")");
+      }, Promise.resolve()).then(function () {
+        bar.remove();
         syncImages(item);
+        if (errors.length) { saveState("unsaved"); showStatus("error", head.getAttribute("data-msg-error") + " (" + errors.join(" ; ") + ")"); }
       });
     }
     document.querySelectorAll(".item .imgs").forEach(function (box) {
