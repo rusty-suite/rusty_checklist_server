@@ -319,6 +319,7 @@ msg_pending = "{n} Änderung(en) auf diesem Computer, warten auf Synchronisierun
 msg_conflict = "Jemand hat diese Zeile vor Ihnen geändert: diese Änderung bleibt, Ihre wurde nicht übernommen."
 msg_conflict_by = "{by} hat diese Zeile vor Ihnen geändert: diese Änderung bleibt, Ihre wurde nicht übernommen."
 msg_synced = "{n} Änderung(en) von einem früheren Besuch auf diesem Computer: Synchronisierung…"
+msg_cancel = "Abbrechen"
 history = "Änderungsverlauf"
 history_empty = "Noch keine Änderung."
 history_note = "Notiz"
