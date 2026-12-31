@@ -17,7 +17,7 @@
 
 use super::web::{csrf_ok, session, AppState};
 use crate::assistant::Task;
-use crate::protocol::{AssistantModel, AssistantStatus};
+use crate::protocol::{AssistantModel, AssistantStatus, Compute};
 use axum::extract::{Query, State as AxState};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -56,7 +56,13 @@ struct Download {
 /// État de l'assistant du serveur (un seul par processus : le modèle aussi).
 struct Hub {
     job: Mutex<Option<Job>>,
-    engine: Mutex<Option<crate::llm::Llm>>,
+    /// Moteur du modèle (llama.cpp : carte graphique dédiée du serveur s'il en a une, sinon
+    /// le processeur ; voir `checklist_core::engine`).
+    engine: Mutex<Option<(Compute, Box<dyn crate::engine::Generator>)>>,
+    /// Réglage « Calcul de l'IA » (lu dans `assistant.toml` du dossier de données).
+    compute: Mutex<Option<Compute>>,
+    /// Où le modèle a tourné la dernière fois (« cpu » ou nom de la carte).
+    place: Mutex<String>,
     /// Instant de la dernière demande (libération du modèle inutilisé).
     last_use: AtomicU64,
     download: Mutex<Download>,
@@ -64,7 +70,7 @@ struct Hub {
 
 fn hub() -> &'static Hub {
     static H: OnceLock<Hub> = OnceLock::new();
-    H.get_or_init(|| Hub { job: Mutex::new(None), engine: Mutex::new(None), last_use: AtomicU64::new(0), download: Mutex::new(Download::default()) })
+    H.get_or_init(|| Hub { job: Mutex::new(None), engine: Mutex::new(None), compute: Mutex::new(None), place: Mutex::new(String::new()), last_use: AtomicU64::new(0), download: Mutex::new(Download::default()) })
 }
 
 fn now() -> u64 {
@@ -85,6 +91,32 @@ fn busy() -> bool {
     hub().job.lock().is_ok_and(|j| j.as_ref().is_some_and(|j| j.result.is_none()))
 }
 
+/// Fichier du réglage « Calcul de l'IA » du serveur.
+fn compute_file(st: &AppState) -> std::path::PathBuf {
+    st.data_dir.join("assistant.toml")
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Saved {
+    #[serde(default)]
+    compute: Compute,
+}
+
+/// Réglage « Calcul de l'IA » du serveur (automatique par défaut).
+pub fn compute(st: &AppState) -> Compute {
+    let mut c = hub().compute.lock().unwrap_or_else(|e| e.into_inner());
+    *c.get_or_insert_with(|| std::fs::read_to_string(compute_file(st)).ok().and_then(|t| toml::from_str::<Saved>(&t).ok()).unwrap_or_default().compute)
+}
+
+/// Change le réglage « Calcul de l'IA » (enregistré) ; le modèle sera rechargé à la
+/// prochaine demande.
+pub fn set_compute(st: &AppState, compute: Compute) -> Result<(), &'static str> {
+    let text = toml::to_string(&Saved { compute }).map_err(|_| "unknown")?;
+    crate::document::write_atomic(&compute_file(st), &text).map_err(|_| "unknown")?;
+    *hub().compute.lock().unwrap_or_else(|e| e.into_inner()) = Some(compute);
+    Ok(())
+}
+
 /// État du modèle pour l'administration.
 pub fn model_info(st: &AppState) -> AssistantModel {
     let d = hub().download.lock();
@@ -93,6 +125,9 @@ pub fn model_info(st: &AppState) -> AssistantModel {
         size: crate::llm_model::total_size(),
         downloading: d.as_ref().ok().and_then(|d| d.progress),
         error: d.as_ref().map(|d| d.error.clone()).unwrap_or_default(),
+        compute: compute(st),
+        devices: crate::engine::devices().into_iter().map(|d| (d.name, d.integrated)).collect(),
+        place: hub().place.lock().map(|p| p.clone()).unwrap_or_default(),
     }
 }
 
@@ -182,10 +217,14 @@ pub async fn api_start(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, 
     if !installed(&st) {
         return error(StatusCode::PRECONDITION_FAILED, "no_model");
     }
-    let task = if req.task == "edit" { Task::Edit } else { Task::NewList };
+    let task = match req.task.as_str() {
+        "edit" => Task::Edit,
+        "spelling" => Task::Spelling,
+        _ => Task::NewList,
+    };
     let request = req.request.trim();
-    let base = req.base.filter(|_| task == Task::Edit);
-    if request.is_empty() || request.chars().count() > REQUEST_MAX || base.as_ref().is_some_and(|b| b.len() > BASE_MAX) || (task == Task::Edit && base.is_none()) {
+    let base = req.base.filter(|_| task.rewrites());
+    if request.is_empty() || request.chars().count() > REQUEST_MAX || base.as_ref().is_some_and(|b| b.len() > BASE_MAX) || (task.rewrites() && base.is_none()) {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let profile = req.profile.as_deref().and_then(|n| super::web::profile_file(&st, &who, n)).and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
@@ -216,6 +255,7 @@ pub async fn api_start(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, 
     }
     h.last_use.store(now(), Ordering::Relaxed);
     let dir = crate::llm_model::dir(&st.data_dir);
+    let wanted = compute(&st);
     let started = std::time::Instant::now();
     crate::activity!(st, "Assistant : rédaction demandée par {who}");
     let job_id = id.clone();
@@ -223,10 +263,18 @@ pub async fn api_start(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, 
         let h = hub();
         let result = (|| {
             let mut engine = h.engine.lock().map_err(|_| "busy".to_string())?;
-            if engine.is_none() {
-                *engine = Some(crate::llm::Llm::load(&dir)?);
+            // Réglage changé depuis le dernier chargement : ancien moteur libéré d'abord.
+            if engine.as_ref().is_none_or(|(c, _)| *c != wanted) {
+                *engine = None;
+                *engine = Some((wanted, crate::engine::load(&dir, wanted)?));
             }
-            let llm = engine.as_mut().expect("modèle chargé");
+            let llm = &mut engine.as_mut().expect("modèle chargé").1;
+            if let Ok(mut p) = h.place.lock() {
+                *p = match llm.place() {
+                    crate::engine::Place::Cpu => "cpu".to_string(),
+                    crate::engine::Place::Gpu(name) => name,
+                };
+            }
             let mut last = std::time::Instant::now();
             llm.generate(&system, &user, max_tokens, &mut |t| {
                 // Texte partiel rendu à la page quelques fois par seconde.
@@ -271,11 +319,7 @@ pub async fn api_job(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Qu
     let Some(j) = slot.as_ref().filter(|j| j.id == q.id && j.who.eq_ignore_ascii_case(&who)) else { return error(StatusCode::NOT_FOUND, "gone") };
     let Some(result) = &j.result else { return Json(serde_json::json!({ "state": "writing", "partial": j.partial })).into_response() };
     let reply = match result.clone().and_then(|answer| {
-        match &j.base {
-            Some(base) => crate::assistant::check_edit(&answer, base),
-            None => crate::assistant::check(&answer),
-        }
-        .map_err(|e| e.to_string())
+        crate::assistant::check_for(j.task, &answer, j.base.as_deref()).map_err(|e| e.to_string())
     }) {
         Ok(md) => {
             // Liste d'avant relue et réécrite comme la proposition : une ancienne écriture
@@ -284,7 +328,7 @@ pub async fn api_job(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Qu
                 let before = crate::markdown::write(&crate::markdown::parse(b));
                 crate::line_diff::diff(&before, &md).into_iter().map(|c| serde_json::to_value(c).unwrap_or_default()).collect::<Vec<_>>()
             });
-            serde_json::json!({ "state": "done", "task": if j.task == Task::Edit { "edit" } else { "new" }, "md": md, "changes": changes })
+            serde_json::json!({ "state": "done", "task": match j.task { Task::Edit => "edit", Task::Spelling => "spelling", Task::NewList => "new" }, "md": md, "changes": changes })
         }
         Err(e) => serde_json::json!({ "state": "error", "error": e }),
     };

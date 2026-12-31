@@ -2867,7 +2867,7 @@ fn assistant_drawer(st: &AppState, who: &str, url: &str, restructure: bool, curr
     // Textes de l'interface, lus par app.js.
     let keys = [
         "me", "title", "writing", "stop", "proposal", "counts", "apply", "use_new", "reject", "applied", "rejected", "replaced", "revert", "reverted", "no_change", "unchanged", "refine",
-        "busy", "right", "no_model", "error", "empty", "draft_title",
+        "busy", "right", "no_model", "error", "empty", "draft_title", "spelling_me",
     ];
     let texts: String = keys.iter().map(|k| format!(" data-t-{}=\"{}\"", k.replace('_', "-"), esc(&t(&format!("assistant.{k}"))))).collect();
     format!(
@@ -2876,7 +2876,7 @@ fn assistant_drawer(st: &AppState, who: &str, url: &str, restructure: bool, curr
          <div class=\"assistant-head\"><strong>{title}</strong><span><button type=\"button\" class=\"quiet\" data-clear title=\"{clear}\">🗑</button><button type=\"button\" class=\"quiet\" data-close title=\"{close}\">✕</button></span></div>\
          <div class=\"assistant-opts\"><label><input type=\"radio\" name=\"assistant-task\" value=\"edit\"{edit_on}{edit_dis}> {task_edit}</label> <label><input type=\"radio\" name=\"assistant-task\" value=\"new\"{new_on}> {task_new}</label>\
          <label class=\"assistant-profile\">{profile} <select data-profile><option value=\"\">{profile_no}</option>{profiles}</select></label> <a href=\"/profiles\">{edit_profiles}</a></div>\
-         {ro}<div class=\"assistant-log\" data-log><p class=\"muted\" data-empty>{empty_chat}</p></div>\
+         {spell}{ro}<div class=\"assistant-log\" data-log><p class=\"muted\" data-empty>{empty_chat}</p></div>\
          <p class=\"muted assistant-note\" data-note></p>\
          <form class=\"assistant-input\" data-form><textarea rows=\"2\" maxlength=\"1000\" placeholder=\"{hint}\" data-input></textarea><button class=\"primary\">{send}</button></form>\
          <textarea hidden data-md>{md}</textarea></aside>",
@@ -2895,6 +2895,8 @@ fn assistant_drawer(st: &AppState, who: &str, url: &str, restructure: bool, curr
         profile = esc(&t("assistant.profile")),
         profile_no = esc(&t("assistant.profile_no")),
         edit_profiles = esc(&t("assistant.edit_profiles")),
+        // Orthographe de toute la liste, en un clic (proposition à valider).
+        spell = if restructure { format!("<button type=\"button\" data-spelling title=\"{}\">✓ {}</button>", esc(&t("assistant.spelling_help")), esc(&t("assistant.spelling"))) } else { String::new() },
         ro = if restructure { String::new() } else { format!("<p class=\"muted\">{}</p>", esc(&t("assistant.read_only"))) },
         empty_chat = esc(&t("assistant.chat_empty")),
         hint = esc(&t("assistant.hint")),
@@ -3225,6 +3227,13 @@ impl AdminForm {
             "set_admin" => O::SetAdmin { name: self.name, admin: self.admin == "1" },
             "set_assistant" => O::SetAssistant { name: self.name, assistant: self.admin == "1" },
             "assistant_model" => O::AssistantModel { install: self.admin == "1" },
+            "assistant_compute" => O::AssistantCompute {
+                compute: match self.admin.as_str() {
+                    "cpu" => crate::protocol::Compute::Cpu,
+                    "gpu" => crate::protocol::Compute::Gpu,
+                    _ => crate::protocol::Compute::Auto,
+                },
+            },
             "rename_account" => O::RenameAccount { name: self.name, new_name: self.new_name },
             "delete_account" => O::DeleteAccount { name: self.name },
             "create_group" => O::CreateGroup { name: self.name },
@@ -3486,8 +3495,38 @@ async fn admin_page(AxState(st): AxState<Arc<AppState>>, headers: HeaderMap, Que
         let error = if m.error.is_empty() { String::new() } else { format!("<p class=\"msg error\">{}</p>", esc(&m.error)) };
         // Pendant le téléchargement, la page se recharge d'elle-même pour suivre la progression.
         let refresh = if m.downloading.is_some() { "<meta http-equiv=\"refresh\" content=\"5\">" } else { "" };
+        // « Calcul de l'IA » du serveur et cartes graphiques vues.
+        use crate::protocol::Compute;
+        let choice = |c: Compute, v: &str, key: &str| {
+            let on = m.compute == c;
+            format!(
+                "<form method=\"post\" action=\"/admin\" class=\"inline\">{h}{f}<button{cls} title=\"{help}\">{l}</button></form>",
+                h = hidden("assistant_compute"),
+                f = field("admin", v),
+                cls = if on { " class=\"primary\" disabled" } else { "" },
+                help = esc(&t(&format!("{key}_help"))),
+                l = esc(&t(key)),
+            )
+        };
+        let cards: String = if m.devices.is_empty() {
+            format!("<p class=\"muted\">{}</p>", esc(&t("assistant.compute_no_card")))
+        } else {
+            m.devices.iter().map(|(n, integ)| format!("<p class=\"muted\">{} — {}</p>", esc(n), esc(&t(if *integ { "assistant.compute_integrated" } else { "assistant.compute_dedicated" })))).collect()
+        };
+        let place = match m.place.as_str() {
+            "" => String::new(),
+            "cpu" => format!("<p class=\"muted\">{}</p>", esc(&t("assistant.compute_ran_cpu"))),
+            name => format!("<p class=\"muted\">{}</p>", esc(&t("assistant.compute_ran_gpu").replace("{name}", name))),
+        };
+        let compute_html = format!(
+            "<h3>{title}</h3><div class=\"row\">{a}{c}{g}</div>{cards}{place}",
+            title = esc(&t("assistant.compute_title")),
+            a = choice(Compute::Auto, "auto", "assistant.compute_auto"),
+            c = choice(Compute::Cpu, "cpu", "assistant.compute_cpu"),
+            g = choice(Compute::Gpu, "gpu", "assistant.compute_gpu"),
+        );
         body.push_str(&format!(
-            "<section id=\"assistant-model\">{refresh}<h2>{title}</h2><p class=\"help\">{help}</p><p><strong>{state}</strong></p>{error}{button}</section>",
+            "<section id=\"assistant-model\">{refresh}<h2>{title}</h2><p class=\"help\">{help}</p><p><strong>{state}</strong></p>{error}{button}{compute_html}</section>",
             title = esc(&t("assistant.model_title")),
             help = esc(&t("assistant.model_help")),
             state = esc(&state),
