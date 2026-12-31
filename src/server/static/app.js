@@ -988,7 +988,7 @@
       if (m.text) card.appendChild(el("p", "", m.text));
       var p = m.p;
       if (p) {
-        if (p.task === "edit" && p.changes) {
+        if ((p.task === "edit" || p.task === "spelling") && p.changes) {
           var add = 0, rem = 0;
           p.changes.forEach(function (c) { if (c.op === "added") add++; else if (c.op === "removed") rem++; });
           if (add + rem === 0) card.appendChild(el("p", "muted", tr("no-change")));
@@ -1005,7 +1005,7 @@
           row.appendChild(button(tr("reject"), "quiet", function () { p.state = "rejected"; save(); render(); }));
         } else if (p.state === "applied") {
           row.appendChild(el("span", "ok", "✓ " + tr("applied")));
-          if (p.task === "edit" && p.before !== undefined) row.appendChild(button(tr("revert"), "", function () { revert(p); }));
+          if (p.task !== "new" && p.before !== undefined) row.appendChild(button(tr("revert"), "", function () { revert(p); }));
         } else {
           row.appendChild(el("span", "muted", tr(p.state)));
         }
@@ -1058,12 +1058,13 @@
     job = null;
     render();
   }
-  function send(text) {
-    var t = task();
+  function send(text, fixedTask) {
+    var t = fixedTask || task();
+    var rewrites = function (k) { return k === "edit" || k === "spelling"; };
     var earlier = state.messages.filter(function (m) { return m.who === "me"; }).map(function (m) { return m.text; });
     // On affine la proposition en attente ; sinon on part de la liste actuelle.
     var pend = lastPending();
-    var base = t === "edit" ? (pend && pend.task === "edit" ? pend.md : current) : null;
+    var base = rewrites(t) ? (pend && rewrites(pend.task) ? pend.md : current) : null;
     if (pend) pend.state = "replaced";
     state.messages.push({ who: "me", text: text });
     job = { id: "", partial: "" };
@@ -1092,6 +1093,8 @@
     if (open) { render(); input.focus(); }
   }
   toggle.addEventListener("click", function () { show(box.hidden); });
+  var spell = box.querySelector("[data-spelling]");
+  if (spell) spell.addEventListener("click", function () { if (!job) send(tr("spelling-me"), "spelling"); });
   box.querySelector("[data-close]").addEventListener("click", function () { show(false); });
   box.querySelector("[data-clear]").addEventListener("click", function () { if (job) return; state.messages = []; save(); render(); });
   profile.value = state.profile || "";

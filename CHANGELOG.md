@@ -5,6 +5,14 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+### Ajouté
+- Assistant beaucoup plus rapide : moteur llama.cpp (même modèle), sur le processeur ou la carte graphique du serveur (Vulkan : NVIDIA, AMD, Intel).
+- Réglage « Calcul de l'IA » du serveur dans l'administration (web et programme) : Automatique (carte dédiée s'il y en a une, sinon le processeur), Processeur seulement, Carte graphique ; cartes détectées et endroit de la dernière rédaction.
+- Page web : bouton « Corriger l'orthographe » dans la conversation (proposition à valider, cases cochées gardées).
+
+### Modifié
+- Le serveur Windows n'a plus besoin des bibliothèques Visual C++ ; sous Linux, le paquet dépend de libvulkan1 (installée automatiquement).
+
 ## [0.19.2] - 2026-12-30
 
 ### Ajouté
