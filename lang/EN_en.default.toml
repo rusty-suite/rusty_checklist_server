@@ -476,6 +476,8 @@ repository = "Source code"
 authors = "Authors"
 
 [service]
+stopped_done = "Server stopped"
+started = "Server started"
 start_with_pc = "Start with the computer"
 start_with_pc_help = "Rusty Checklist Server runs as a service: it starts with the computer, even without anyone logged in, and restarts by itself after a failure. Turning it on or off asks for administrator rights."
 startup_asked = "Starting with the computer"

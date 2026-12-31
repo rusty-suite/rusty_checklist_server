@@ -5,6 +5,12 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+### Corrigé
+- Le certificat HTTPS du serveur n'est plus recréé quand l'adresse IP de la machine change (DHCP, VPN, carte réseau) : les programmes qui l'avaient mémorisé ne refusent plus la connexion. Seul un changement de nom le recrée, avec la même clé (kit v0.31.0).
+
+### Modifié
+- Kit v0.31.0 (actions « Arrêter » et « Démarrer » du mode service).
+
 ## [0.20.0] - 2026-12-31
 
 ### Ajouté

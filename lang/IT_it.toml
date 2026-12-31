@@ -476,6 +476,8 @@ repository = "Codice sorgente"
 authors = "Autori"
 
 [service]
+stopped_done = "Server arrestato"
+started = "Server avviato"
 start_with_pc = "Avviare con il computer"
 start_with_pc_help = "Rusty Checklist Server funziona come servizio: si avvia con il computer, anche senza nessuno connesso, e si riavvia da solo dopo un guasto. Attivare o disattivare richiede i diritti di amministratore."
 startup_asked = "Avvio con il computer"
