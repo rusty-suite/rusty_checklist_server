@@ -476,6 +476,8 @@ repository = "Code source"
 authors = "Auteurs"
 
 [service]
+stopped_done = "Serveur arrêté"
+started = "Serveur démarré"
 start_with_pc = "Démarrer avec l'ordinateur"
 start_with_pc_help = "Rusty Checklist Server tourne en service : il démarre avec l'ordinateur, même sans session ouverte, et redémarre seul après une panne. Activer ou désactiver demande les droits d'administration."
 startup_asked = "Démarrage avec l'ordinateur"

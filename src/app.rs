@@ -221,6 +221,8 @@ impl App {
                 Action::Install => "service.installed",
                 Action::Restart => "service.restarted",
                 Action::Uninstall => "service.removed",
+                Action::Stop => "service.stopped_done",
+                Action::Start => "service.started",
             };
             match result {
                 Ok(()) => self.toasts.push(Tone::Success, self.lang.t(key), String::new()),
