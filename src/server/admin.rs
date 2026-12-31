@@ -84,6 +84,11 @@ pub fn apply(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static str> 
             crate::activity!(st, "Administration : {who} a {} le modèle de l'assistant", if install { "téléchargé" } else { "supprimé" });
             return Ok(());
         }
+        AdminOp::AssistantCompute { compute } => {
+            super::assistant::set_compute(st, compute)?;
+            crate::activity!(st, "Administration : {who} a changé le calcul de l'IA du serveur");
+            return Ok(());
+        }
         AdminOp::Mkdir { parent, name } => {
             st.store.create_dir(&parent, name.trim()).map_err(|_| "folder")?;
             crate::activity!(st, "Administration : {who} a créé un dossier dans « {parent} »");
@@ -193,7 +198,7 @@ fn apply_accounts(st: &AppState, who: &str, op: AdminOp) -> Result<(), &'static 
                 rules.insert(folder, perms);
             }
         }
-        AdminOp::DeleteAccount { .. } | AdminOp::RenameAccount { .. } | AdminOp::Mkdir { .. } | AdminOp::AssistantModel { .. } => unreachable!("traités plus haut"),
+        AdminOp::DeleteAccount { .. } | AdminOp::RenameAccount { .. } | AdminOp::Mkdir { .. } | AdminOp::AssistantModel { .. } | AdminOp::AssistantCompute { .. } => unreachable!("traités plus haut"),
     }
     acc.save(&st.data_dir).map_err(|_| "unknown")?;
     crate::activity!(st, "Administration : changement par {who}");

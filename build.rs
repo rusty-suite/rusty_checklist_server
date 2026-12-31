@@ -2,6 +2,13 @@
 // (rusty_kit : exemple render_icons). Chaque taille est dessinée nativement, sans
 // redimensionnement, pour rester nette.
 fn main() {
+    // Vulkan (carte graphique de l'assistant, llama.cpp) chargé seulement à sa première
+    // utilisation : le serveur démarre sur une machine sans pilote graphique (voir
+    // `checklist_core::engine::vulkan_available`).
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:vulkan-1.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
     #[cfg(target_os = "windows")]
     {
         let ico_path = "assets/img/icon.ico";
