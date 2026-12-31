@@ -5,6 +5,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions [Sem
 
 ## [Non publié]
 
+## [0.20.0] - 2026-12-31
+
 ### Ajouté
 - Assistant beaucoup plus rapide : moteur llama.cpp (même modèle), sur le processeur ou la carte graphique du serveur (Vulkan : NVIDIA, AMD, Intel).
 - Réglage « Calcul de l'IA » du serveur dans l'administration (web et programme) : Automatique (carte dédiée s'il y en a une, sinon le processeur), Processeur seulement, Carte graphique ; cartes détectées et endroit de la dernière rédaction.
